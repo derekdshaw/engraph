@@ -215,7 +215,14 @@ fn resolve_matches(
     // Match by name (the common case), by exact moniker, or by qualified
     // name (`Config.new` when plain `new` is shared by many types). Limit to
     // 8 — more than that is a sign the user needs a more specific identifier.
-    for qualified in qualified_candidates(symbol) {
+    //
+    // A module path to a top-level item (`divergence::in_linked_worktree`,
+    // `com.example.Config`) has a one-segment qualified name, which
+    // `qualified_candidates` leaves out so the grep redirect keeps dotted
+    // text (`self.config`) a text search. An explicit lookup tries it last.
+    let full = normalize_qualified(symbol);
+    let last = full.rsplit_once('.').map(|(_, last)| last.to_string());
+    for qualified in qualified_candidates(symbol).into_iter().chain(last) {
         let rows = entities_matching(conn, symbol, &qualified, 8, current_project)?;
         if !rows.is_empty() {
             return Ok(rows);
@@ -1059,6 +1066,43 @@ mod tests {
         let n = subgraph_for(&conn, "x::Outer::Config::new", 30).unwrap();
         let ids: Vec<&str> = n.matches.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["ra outer/Outer#Config#new()."]);
+    }
+
+    #[test]
+    fn module_paths_resolve_top_level_items() {
+        // A free function or a type has a one-segment qualified name, so
+        // only the last segment of its module path can match it.
+        let dir = tempdir().unwrap();
+        let pool = open_pool(&dir.path().join("t.db")).unwrap();
+        let conn = pool.get().unwrap();
+        seed_qualified(&conn);
+        conn.execute(
+            "INSERT INTO entities (id, kind, name, qualified_name, project, file_path, line_range)
+             VALUES ('ra divergence/in_linked_worktree().', 'symbol', 'in_linked_worktree',
+                     'in_linked_worktree', '/p', 'src/divergence.rs', '9:9')",
+            [],
+        )
+        .unwrap();
+        for (q, want) in [
+            (
+                "divergence::in_linked_worktree",
+                "ra divergence/in_linked_worktree().",
+            ),
+            (
+                "crate::divergence::in_linked_worktree",
+                "ra divergence/in_linked_worktree().",
+            ),
+            ("com.example.Config", "ra config/Config#"),
+        ] {
+            let n = subgraph_for(&conn, q, 30).unwrap();
+            let ids: Vec<&str> = n.matches.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, [want], "{q}");
+        }
+        // The last segment matches a qualified name, not a plain name: a
+        // member `full_path_base` (qualified `Config.full_path_base`) does
+        // not answer `other::full_path_base`.
+        let n = subgraph_for(&conn, "other::full_path_base", 30).unwrap();
+        assert!(n.matches.is_empty());
     }
 
     #[test]

@@ -1974,7 +1974,10 @@ also takes the caller's project key — the CLI passes
    when bare `new` has many. With no match, `?2` becomes each shorter
    suffix of at least two segments, longest first (`qualified_candidates`):
    `crate::config::Config::new` and a Java FQN find `Config.new`, and
-   `x::Outer::Config::new` prefers `Outer.Config.new`. Global symbols shadow `local N` ones of the
+   `x::Outer::Config::new` prefers `Outer.Config.new`. Last, `?2` becomes the
+   last segment alone, the qualified name of a top-level item:
+   `divergence::in_linked_worktree` and `com.example.Config` resolve (the
+   grep redirect stops at two segments). Global symbols shadow `local N` ones of the
    same project (`MATCH_WHERE_SQL`, shared with the grep redirect): rust-analyzer
    gives local variables a `display_name`, and a `let full_path_base`
    must not make the `Config.full_path_base` field ambiguous; a name
