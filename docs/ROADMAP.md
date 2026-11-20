@@ -39,6 +39,12 @@ When the grep redirect finds the symbol of a search, the deny reason contains th
 
 Plan: [`docs/plans/11-subgraph-in-grep-redirect-plan.md`](plans/11-subgraph-in-grep-redirect-plan.md)
 
+## 12. SQL in one `db` module for each crate
+
+In each library crate, only the `db` module uses `rusqlite`. The SQL for a table is in the crate that writes the table. Search queries are in `engraph-retrieve`. `engraph-cli` contains no SQL. You can do this item at any time.
+
+Plan: [`docs/plans/12-sql-in-db-modules-plan.md`](plans/12-sql-in-db-modules-plan.md)
+
 ## 7. LLM reranking
 
 A small model puts the top results of hybrid retrieval (RRF) in a better sequence. This function is off by default, because it uses tokens.
