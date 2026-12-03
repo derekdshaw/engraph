@@ -38,7 +38,7 @@ pub use scip_loader::{
     load_overlay, overlay_state, record_overlay_state,
 };
 pub use subgraph::{
-    MATCH_WHERE_SQL, Neighborhood, format_markdown, normalize_qualified, qualified_candidates,
+    Neighborhood, entities_matching, format_markdown, normalize_qualified, qualified_candidates,
     subgraph_for, subgraph_for_in,
 };
 pub use view::{clear_worktree_view, install_worktree_view};
