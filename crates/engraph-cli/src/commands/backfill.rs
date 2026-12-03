@@ -82,11 +82,15 @@ mod tests {
     #[test]
     fn backfill_canonicalizes_rows_and_merges_scopes() {
         let dir = tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("repo")).unwrap();
-        let canon = dir.path().join("repo").canonicalize().unwrap();
+        let base = dir.path().join("repo");
+        std::fs::create_dir_all(&base).unwrap();
+        let canon = base.canonicalize().unwrap();
         let canon = canon.to_string_lossy().into_owned();
-        // A raw key that canonicalizes to `canon`: `repo/../repo`.
-        let raw = format!("{canon}/../repo");
+        // A raw key that canonicalizes to `canon`: `repo/../repo`, built from
+        // the non-canonical temp path. (Windows would not normalize `..` in an
+        // already-verbatim `\\?\` path.)
+        let raw = base.join("..").join("repo").to_string_lossy().into_owned();
+        assert_ne!(raw, canon);
 
         let pool = open_pool(&dir.path().join("b.db")).unwrap();
         let conn = pool.get().unwrap();
