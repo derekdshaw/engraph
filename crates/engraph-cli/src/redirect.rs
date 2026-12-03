@@ -194,9 +194,7 @@ pub(crate) fn try_subgraph_redirect(
 ) -> Option<String> {
     let query = extract_symbol(pattern)?;
     // Everything below reads the view of this checkout (plan 10, step 13).
-    if let Some(cwd) = cwd {
-        crate::use_worktree_view(conn, cwd);
-    }
+    let _view = cwd.and_then(|cwd| crate::use_worktree_view(conn, cwd));
     // A path (`Config::new`) is matched as a whole against `qualified_name`
     // first; only when nothing has that qualified name does its last segment
     // count as a plain name lookup.

@@ -608,9 +608,9 @@ pub(crate) fn run_post_read_hook(conn: &db::PooledConn) -> Result<()> {
     };
     // The listing comes from the view of the checkout the file is in, so a
     // worktree sees the symbols of its own copy (plan 10, step 13).
-    if let Some(dir) = Path::new(file_path).parent() {
-        crate::use_worktree_view(conn, dir);
-    }
+    let _view = Path::new(file_path)
+        .parent()
+        .and_then(|dir| crate::use_worktree_view(conn, dir));
     let entities =
         engraph_codegraph::subgraph::entities_in_file(conn, project.as_deref(), &indexed_path, 30);
     let context = match &entities {

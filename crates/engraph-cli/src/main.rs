@@ -458,13 +458,18 @@ fn checkout_path(repo: &std::path::Path) -> Option<String> {
 /// Point this connection's lookups at the view of the checkout `cwd` is in:
 /// the base graph with that checkout's overlay over it (plan 10, step 13).
 /// Best effort — without it the lookups read the base graph, as before.
-pub(crate) fn use_worktree_view(conn: &db::PooledConn, cwd: &std::path::Path) {
-    let Some(worktree) = checkout_path(cwd) else {
-        return;
-    };
+pub(crate) fn use_worktree_view<'a>(
+    conn: &'a db::PooledConn,
+    cwd: &std::path::Path,
+) -> Option<engraph_codegraph::WorktreeView<'a>> {
+    let worktree = checkout_path(cwd)?;
     let project = canonical_repo_key(cwd);
-    if let Err(e) = engraph_codegraph::install_worktree_view(conn, &project, &worktree) {
-        tracing::warn!(error = %e, "worktree view: reading the base graph instead");
+    match engraph_codegraph::install_worktree_view(conn, &project, &worktree) {
+        Ok(view) => Some(view),
+        Err(e) => {
+            tracing::warn!(error = %e, "worktree view: reading the base graph instead");
+            None
+        }
     }
 }
 

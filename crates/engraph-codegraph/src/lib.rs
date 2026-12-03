@@ -41,4 +41,4 @@ pub use subgraph::{
     Neighborhood, entities_matching, format_markdown, normalize_qualified, qualified_candidates,
     subgraph_for, subgraph_for_in,
 };
-pub use view::{clear_worktree_view, install_worktree_view};
+pub use view::{WorktreeView, clear_worktree_view, install_worktree_view};
