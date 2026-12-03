@@ -22,12 +22,12 @@ pub(crate) fn run(
     // The lookup reads the view of this checkout: its overlay over
     // the base graph.
     if let Ok(cwd) = std::env::current_dir() {
-        use_worktree_view(&conn, &cwd);
+        use_worktree_view(conn, &cwd);
     }
     // The caller's project goes first in an ambiguous match list.
     let current_project = std::env::current_dir().ok().map(|c| canonical_repo_key(&c));
     let neighborhood =
-        engraph_codegraph::subgraph_for_in(&conn, &symbol, max_nodes, current_project.as_deref())?;
+        engraph_codegraph::subgraph_for_in(conn, &symbol, max_nodes, current_project.as_deref())?;
     // Resolve source against the current worktree first, so a symbol
     // indexed from another checkout still reads from where you're working.
     let cur_root = std::env::current_dir()
@@ -38,7 +38,7 @@ pub(crate) fn run(
     } else {
         let note = std::env::current_dir()
             .ok()
-            .and_then(|c| divergence::graph_behind_note(&conn, &c));
+            .and_then(|c| divergence::graph_behind_note(conn, &c));
         note.unwrap_or_default()
             + &engraph_codegraph::format_markdown(
                 &neighborhood,
@@ -46,7 +46,7 @@ pub(crate) fn run(
             )
     };
     telemetry::record_event(
-        &conn,
+        conn,
         EventInput {
             session_id: std::env::var("CLAUDE_SESSION_ID").ok().as_deref(),
             kind: EventKind::Retrieve,

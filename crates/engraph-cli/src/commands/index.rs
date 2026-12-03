@@ -80,7 +80,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         let project = canonical_repo_key(&repo);
         let worktree = checkout_path(&repo).unwrap_or_else(|| repo.to_string_lossy().into_owned());
         run_overlay_index(
-            &conn,
+            conn,
             &repo,
             &project,
             &worktree,
@@ -97,8 +97,8 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         let Some(top) = git_current_toplevel(&repo) else {
             anyhow::bail!("--if-changed needs a git checkout: {}", repo.display());
         };
-        let recorded = engraph_codegraph::indexed_commits(&conn, &project_key)?;
-        let modes = engraph_codegraph::index_modes(&conn, &project_key)?;
+        let recorded = engraph_codegraph::indexed_commits(conn, &project_key)?;
+        let modes = engraph_codegraph::index_modes(conn, &project_key)?;
         // The base graph follows the base checkout. In any other
         // worktree the refresh brings that worktree's overlay up to
         // date instead, so a session in one worktree never replaces
@@ -107,23 +107,23 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         // run is what the SessionStart hook starts, in every checkout
         // (plan 10, step 15).
         if !dry_run {
-            for gone in divergence::prune_overlays(&conn, &project_key, &repo) {
+            for gone in divergence::prune_overlays(conn, &project_key, &repo) {
                 println!("removed the overlay of {gone}: no such worktree");
             }
         }
         let overlay_here = !recorded.is_empty()
-            && index_route(&conn, &repo, &project_key, false)? == IndexRoute::Overlay;
+            && index_route(conn, &repo, &project_key, false)? == IndexRoute::Overlay;
         if overlay_here {
             let worktree =
                 checkout_path(&repo).unwrap_or_else(|| repo.to_string_lossy().into_owned());
             // "If changed": a current overlay is left alone, which is
             // what lets the SessionStart hook start this run in every
             // worktree without indexing anything that did not move.
-            if !dry_run && !divergence::overlay_stale(&conn, &project_key, &repo) {
+            if !dry_run && !divergence::overlay_stale(conn, &project_key, &repo) {
                 println!("overlay up to date: {worktree}");
             } else {
                 run_overlay_index(
-                    &conn,
+                    conn,
                     &repo,
                     &project_key,
                     &worktree,
@@ -158,7 +158,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
             Err(held) => println!("skipped: {held}"),
             Ok(_lock) => {
                 let changed = divergence::outermost_subtrees(divergence::changed_subtrees(
-                    &conn,
+                    conn,
                     &project_key,
                     &repo,
                 ));
@@ -248,7 +248,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
                     };
                     attempted += 1;
                     let outcome = index_single(
-                        &conn,
+                        conn,
                         &sub_repo,
                         None,
                         mode.lang.as_deref(),
@@ -271,7 +271,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         }
         if !dry_run {
             telemetry::record_event(
-                &conn,
+                conn,
                 EventInput {
                     session_id: session_id.as_deref(),
                     kind: EventKind::Index,
@@ -321,7 +321,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         }
     } else if let Some(root) = recursive_root {
         let stats = engraph_codegraph::index_workspace(
-            &conn,
+            conn,
             &root,
             effective_bazel_symbols,
             go,
@@ -341,7 +341,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
             match &r.outcome {
                 Ok(s) => {
                     divergence::record_index_commit(
-                        &conn,
+                        conn,
                         &r.project,
                         &r.subtree,
                         &r.repo,
@@ -379,7 +379,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
             pruned_note
         );
         telemetry::record_event(
-            &conn,
+            conn,
             EventInput {
                 session_id: session_id.as_deref(),
                 kind: EventKind::Index,
@@ -405,16 +405,16 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         // from it, so it always writes the base graph.
         warn_if_base_moves(
             &repo,
-            engraph_codegraph::base_checkout(&conn, &project_key)?.as_deref(),
+            engraph_codegraph::base_checkout(conn, &project_key)?.as_deref(),
         );
         let scope = engraph_codegraph::IndexScope {
             project: &project_key,
             subtree: &subtree,
         };
         let _lock = engraph_codegraph::acquire_index_lock_wait(&project_key)?;
-        let stats = engraph_codegraph::index_scip_manifest(&conn, m, scope, effective_gc)?;
+        let stats = engraph_codegraph::index_scip_manifest(conn, m, scope, effective_gc)?;
         divergence::record_index_commit(
-            &conn,
+            conn,
             &project_key,
             &subtree,
             &repo,
@@ -424,7 +424,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
             },
         )?;
         telemetry::record_event(
-            &conn,
+            conn,
             EventInput {
                 session_id: session_id.as_deref(),
                 kind: EventKind::Index,
@@ -460,7 +460,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         };
         // Only the base checkout writes the base graph; any other
         // worktree writes its own overlay (plan 10, step 7).
-        if index_route(&conn, &repo, &project_key, full)? == IndexRoute::Overlay {
+        if index_route(conn, &repo, &project_key, full)? == IndexRoute::Overlay {
             let worktree =
                 checkout_path(&repo).unwrap_or_else(|| repo.to_string_lossy().into_owned());
             println!(
@@ -468,7 +468,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
                          overlay (use --full to move the base here)"
             );
             run_overlay_index(
-                &conn,
+                conn,
                 &repo,
                 &project_key,
                 &worktree,
@@ -480,11 +480,11 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         } else {
             warn_if_base_moves(
                 &repo,
-                engraph_codegraph::base_checkout(&conn, &project_key)?.as_deref(),
+                engraph_codegraph::base_checkout(conn, &project_key)?.as_deref(),
             );
             let _lock = engraph_codegraph::acquire_index_lock_wait(&project_key)?;
             let stats = index_single(
-                &conn,
+                conn,
                 &repo,
                 scip.as_deref(),
                 lang.as_deref(),
@@ -498,14 +498,14 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
             // base checkout, and records the commit it read.
             if subtree.is_empty()
                 && let Some(worktree) = checkout_path(&repo)
-                && let Some((_, commit)) = engraph_codegraph::indexed_commits(&conn, &project_key)?
+                && let Some((_, commit)) = engraph_codegraph::indexed_commits(conn, &project_key)?
                     .into_iter()
                     .find(|(sub, _)| sub.is_empty())
             {
-                engraph_codegraph::record_base(&conn, &project_key, &worktree, &commit)?;
+                engraph_codegraph::record_base(conn, &project_key, &worktree, &commit)?;
             }
             telemetry::record_event(
-                &conn,
+                conn,
                 EventInput {
                     session_id: session_id.as_deref(),
                     kind: EventKind::Index,
@@ -519,7 +519,7 @@ pub(crate) fn run(conn: &db::PooledConn, args: IndexArgs) -> Result<()> {
         }
     }
     if let Some(note) =
-        output::stale_normalization_note(&engraph_codegraph::stale_normalization(&conn)?)
+        output::stale_normalization_note(&engraph_codegraph::stale_normalization(conn)?)
     {
         eprintln!("{note}");
     }
