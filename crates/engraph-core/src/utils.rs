@@ -94,3 +94,17 @@ pub fn current_toplevel(start: &Path) -> Option<PathBuf> {
     }
     Some(PathBuf::from(top))
 }
+
+/// Stable identity for the repo containing `start`, used as the `project`
+/// scope key: the main worktree of a git repo (shared by every linked
+/// worktree), else the canonicalized path.
+pub fn canonical_repo_key(start: &Path) -> String {
+    if let Some(root) = main_worktree(start) {
+        return root;
+    }
+    start
+        .canonicalize()
+        .unwrap_or_else(|_| start.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}

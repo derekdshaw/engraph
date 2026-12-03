@@ -113,6 +113,9 @@ pub(crate) enum Cmd {
         #[arg(long, default_value_t = 1000)]
         batch: usize,
     },
+    /// Rewrite stored project keys (sessions, context_items, scopes) to the
+    /// canonical repo key (the main worktree), merging duplicate scopes.
+    BackfillProjectKeys,
     /// Initialize the embedding model on disk (downloads if absent).
     /// Available only when built with `--features embeddings`.
     #[cfg(feature = "embeddings")]

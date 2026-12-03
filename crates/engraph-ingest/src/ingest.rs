@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use engraph_core::db::PooledConn;
+use engraph_core::utils::canonical_repo_key;
 use engraph_retrieve::scope;
 use serde::Deserialize;
 use std::fs::File;
@@ -262,6 +263,9 @@ pub fn ingest_file(conn: &PooledConn, path: &Path) -> Result<IngestStats> {
     let mut line = String::new();
     // Sessions that gained a row this pass; their digests are rebuilt below.
     let mut touched = std::collections::BTreeSet::new();
+    // Canonicalizing spawns git, so each cwd is resolved once per file.
+    let mut project_cache: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
 
     // One IMMEDIATE transaction for the per-message writes: WAL fsyncs once per
     // txn, and taking the write lock up front makes a concurrent ingest wait
@@ -304,9 +308,16 @@ pub fn ingest_file(conn: &PooledConn, path: &Path) -> Result<IngestStats> {
             }
         };
 
+        let project = pl.cwd.as_deref().map(|cwd| {
+            project_cache
+                .entry(cwd.to_string())
+                .or_insert_with(|| canonical_repo_key(Path::new(cwd)))
+                .clone()
+        });
         upsert_session(
             conn,
             &pl.session_id,
+            project.as_deref(),
             pl.cwd.as_deref(),
             pl.ts.as_deref(),
             pl.branch.as_deref(),
@@ -333,9 +344,9 @@ pub fn ingest_file(conn: &PooledConn, path: &Path) -> Result<IngestStats> {
             touched.insert(pl.session_id.clone());
         }
 
-        // Project scope membership.
-        if let Some(cwd) = pl.cwd.as_deref() {
-            let scope_id = scope::ensure_project_scope(conn, cwd)?;
+        // Project scope membership, under the canonical repo key.
+        if let Some(project) = project.as_deref() {
+            let scope_id = scope::ensure_project_scope(conn, project)?;
             scope::add_member(conn, &scope_id, "message", &pl.msg_id)?;
         }
     }
@@ -405,6 +416,7 @@ fn write_ingestion_log(
 fn upsert_session(
     conn: &PooledConn,
     id: &str,
+    project: Option<&str>,
     cwd: Option<&str>,
     timestamp: Option<&str>,
     _git_branch: Option<&str>,
@@ -412,12 +424,7 @@ fn upsert_session(
     conn.execute(
         "INSERT OR IGNORE INTO sessions (id, project, cwd, started_at)
          VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![
-            id,
-            cwd, // project = cwd for now; can be refined later
-            cwd,
-            timestamp.unwrap_or(&now_iso()),
-        ],
+        rusqlite::params![id, project, cwd, timestamp.unwrap_or(&now_iso())],
     )?;
     Ok(())
 }

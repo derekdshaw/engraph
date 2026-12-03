@@ -286,6 +286,7 @@ async fn main() -> Result<()> {
                 stats.elapsed_ms
             );
         }
+        Cmd::BackfillProjectKeys => commands::backfill::run(&conn)?,
         #[cfg(feature = "embeddings")]
         Cmd::InitEmbeddings => {
             let provider = engraph_core::embedding::default_provider()?;
@@ -420,12 +421,9 @@ async fn main() -> Result<()> {
             println!("saved {} {id} for {project}", kind.as_str());
         }
         Cmd::Resume { project } => {
-            // Digests are keyed by the session's raw cwd, which differs from the
-            // canonical key inside a linked worktree, so look under both.
-            let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
             let project = resolve_project(project)?;
             let current = std::env::var("CLAUDE_SESSION_ID").ok();
-            match engraph_ingest::latest_digest(&conn, &[&project, &cwd], current.as_deref())? {
+            match engraph_ingest::latest_digest(&conn, &[&project], current.as_deref())? {
                 Some(d) => println!(
                     "# session {} (updated {} UTC)\n\n{}",
                     d.session_id, d.ts, d.content
@@ -480,16 +478,7 @@ pub(crate) use engraph_core::utils::current_toplevel as git_current_toplevel;
 /// of each worktree's distinct path spawning a duplicate. Falls back to the
 /// canonicalized path when `start` isn't in a git repo (or git is unavailable),
 /// which also collapses symlinked checkouts to one key.
-pub(crate) fn canonical_repo_key(start: &std::path::Path) -> String {
-    if let Some(root) = engraph_core::utils::main_worktree(start) {
-        return root;
-    }
-    start
-        .canonicalize()
-        .unwrap_or_else(|_| start.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
-}
+pub(crate) use engraph_core::utils::canonical_repo_key;
 
 /// Keep the original Cow when nothing collapsed (it may still borrow the
 /// raw output); take the new text only when the collapse produced one.

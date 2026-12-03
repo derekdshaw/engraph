@@ -74,7 +74,7 @@ pub(crate) fn run_session_start_hook(conn: &db::PooledConn, client: HookClient) 
         }
         // Ahead of decisions: those alone overflow MAX_BRIEF_BYTES, so anything
         // after them is truncated away. Digests are keyed by the raw cwd.
-        let last = engraph_ingest::latest_digest(conn, &[project, cwd], session_id.as_deref())?;
+        let last = engraph_ingest::latest_digest(conn, &[project], session_id.as_deref())?;
         if let Some((d, (prompt, reply))) = last.as_ref().and_then(|d| Some((d, d.last_turn()?))) {
             signal_sections.push(format!(
                 "## last session ({} UTC; full digest: `engraph resume`)",

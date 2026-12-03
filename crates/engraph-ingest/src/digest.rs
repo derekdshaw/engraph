@@ -94,18 +94,18 @@ pub(crate) fn rebuild(conn: &PooledConn, session_id: &str) -> Result<()> {
         return Ok(());
     }
 
-    let cwd: Option<String> = conn.query_row(
-        "SELECT cwd FROM sessions WHERE id = ?1",
+    let project: Option<String> = conn.query_row(
+        "SELECT project FROM sessions WHERE id = ?1",
         [session_id],
         |r| r.get(0),
     )?;
     conn.execute(
         "INSERT INTO context_items (id, session_id, kind, content, project) \
          VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![id, session_id, DIGEST_KIND, body, cwd],
+        rusqlite::params![id, session_id, DIGEST_KIND, body, project],
     )?;
-    if let Some(cwd) = cwd.as_deref() {
-        let scope_id = scope::ensure_project_scope(conn, cwd)?;
+    if let Some(project) = project.as_deref() {
+        let scope_id = scope::ensure_project_scope(conn, project)?;
         scope::add_member(conn, &scope_id, "context_item", &id)?;
     }
     Ok(())
