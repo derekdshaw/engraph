@@ -7,7 +7,6 @@
 use anyhow::Result;
 use engraph_core::db::PooledConn;
 use serde::Serialize;
-use std::fmt::Write;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EntityRow {
@@ -575,12 +574,11 @@ fn push_capped(out: &mut String, s: &str, cap: usize) {
     if s.len() <= room {
         out.push_str(s);
     } else {
-        // Cut at a char boundary.
-        let mut end = room;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        let _ = write!(out, "{}\n…[truncated]\n", &s[..end]);
+        out.push_str(&engraph_core::text::truncate_bytes(
+            s,
+            room,
+            "\n…[truncated]\n",
+        ));
     }
 }
 

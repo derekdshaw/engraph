@@ -94,12 +94,7 @@ fn split_match(line: &str) -> Option<(&str, &str)> {
 }
 
 fn push_capped(out: &mut String, s: &str) {
-    if s.chars().count() <= MAX_LINE_CHARS {
-        out.push_str(s);
-    } else {
-        out.extend(s.chars().take(MAX_LINE_CHARS));
-        out.push('…');
-    }
+    out.push_str(&engraph_core::text::truncate_chars(s, MAX_LINE_CHARS));
 }
 
 fn group_by_file(text: &str) -> String {

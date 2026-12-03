@@ -19,6 +19,7 @@
 
 use anyhow::{Context, Result};
 use engraph_core::db::PooledConn;
+use rusqlite::{Transaction, TransactionBehavior};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -168,8 +169,7 @@ fn load_targets(
     let label_set: std::collections::HashSet<&str> =
         targets.iter().map(|t| t.label.as_str()).collect();
 
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    let mut guard = TxGuard { conn, done: false };
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
     // Mirror the v2.2 invariant: only delete OUTGOING relations for this
     // project's bazel targets, so we don't trample edges other workspaces
@@ -227,7 +227,7 @@ fn load_targets(
         }
     }
 
-    guard.commit()?;
+    tx.commit()?;
     Ok(BazelStats {
         targets_inserted,
         deps_inserted,
@@ -309,25 +309,6 @@ pub(crate) fn failure_tail(stderr: &[u8], stdout: &[u8], n: usize) -> String {
         }
     }
     format!("stderr (tail):\n{}", tail_lines(&err, n))
-}
-
-struct TxGuard<'a> {
-    conn: &'a PooledConn,
-    done: bool,
-}
-impl TxGuard<'_> {
-    fn commit(&mut self) -> Result<()> {
-        self.conn.execute_batch("COMMIT")?;
-        self.done = true;
-        Ok(())
-    }
-}
-impl Drop for TxGuard<'_> {
-    fn drop(&mut self) {
-        if !self.done {
-            let _ = self.conn.execute_batch("ROLLBACK");
-        }
-    }
 }
 
 #[cfg(test)]

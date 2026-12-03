@@ -19,6 +19,7 @@ use crate::relation_kind::RelationKind;
 use anyhow::{Context, Result};
 use engraph_core::db::PooledConn;
 use protobuf::{EnumOrUnknown, Message};
+use rusqlite::{Transaction, TransactionBehavior};
 use scip::types::{Document, Index, SymbolRole, symbol_information::Kind as SymKind};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -441,8 +442,7 @@ pub fn load_overlay(
     let multi_document = MultiDocument::of(&index);
     let schemes = LoadSchemes::of(&index, &current_symbols);
 
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    let mut guard = TxGuard { conn, done: false };
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     for sql in [
         "DELETE FROM overlay_entities WHERE worktree = ?1",
         "DELETE FROM overlay_relations WHERE worktree = ?1",
@@ -480,7 +480,7 @@ pub fn load_overlay(
             &mut stats,
         )?;
     }
-    guard.commit()?;
+    tx.commit()?;
     Ok(OverlayStats {
         entities_inserted: stats.entities_inserted,
         relations_inserted: stats.relations_inserted,
@@ -534,8 +534,7 @@ pub fn load_with_options(
     let schemes = LoadSchemes::of(&index, &current_symbols);
 
     // One transaction for the whole load: atomic swap from the reader's POV.
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    let mut guard = TxGuard { conn, done: false };
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS current_scip_symbols (
@@ -629,7 +628,7 @@ pub fn load_with_options(
     }
     conn.execute_batch("DELETE FROM current_scip_symbols; DELETE FROM current_scip_schemes;")?;
 
-    guard.commit()?;
+    tx.commit()?;
     Ok(stats)
 }
 
@@ -1533,30 +1532,6 @@ fn after_package_fields(moniker: &str) -> &str {
     match id_fields(moniker) {
         Some([_, _, _, _, descriptors]) => descriptors,
         None => moniker.rsplit(' ').next().unwrap_or(moniker),
-    }
-}
-
-/// RAII transaction guard mirroring engraph-ingest's TxGuard: rolls back on
-/// drop unless commit() was called, so an early `?` propagation never leaves
-/// a pooled connection with an open txn.
-struct TxGuard<'a> {
-    conn: &'a PooledConn,
-    done: bool,
-}
-
-impl TxGuard<'_> {
-    fn commit(&mut self) -> Result<()> {
-        self.conn.execute_batch("COMMIT")?;
-        self.done = true;
-        Ok(())
-    }
-}
-
-impl Drop for TxGuard<'_> {
-    fn drop(&mut self) {
-        if !self.done {
-            let _ = self.conn.execute_batch("ROLLBACK");
-        }
     }
 }
 

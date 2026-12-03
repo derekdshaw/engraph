@@ -119,7 +119,7 @@ async fn main() -> Result<()> {
                 .map_err(|e| anyhow::anyhow!("exec {command} failed: {e}"))?;
             let raw_stdout = String::from_utf8_lossy(&output.stdout);
             let raw_stderr = String::from_utf8_lossy(&output.stderr);
-            let exit_code = output.status.code().unwrap_or(-1);
+            let exit_code = exit_code_of(output.status);
 
             // Strip ANSI escapes once, for every filter: some tools color
             // their output even into a pipe (vitest), and most filters key on
@@ -171,7 +171,7 @@ async fn main() -> Result<()> {
                 budget::add_used(&conn, sid, output_tokens)?;
             }
 
-            print!("{}", result.text);
+            output::write_stdout(&result.text)?;
             // process::exit skips Drop, so flush/shutdown the meter provider here.
             if let Some(g) = otel_guard {
                 g.shutdown();
@@ -802,7 +802,7 @@ async fn main() -> Result<()> {
             let cur_root = std::env::current_dir()
                 .ok()
                 .and_then(|c| git_current_toplevel(&c));
-            let body = if json {
+            let mut body = if json {
                 serde_json::to_string_pretty(&neighborhood)?
             } else {
                 let note = std::env::current_dir()
@@ -831,10 +831,10 @@ async fn main() -> Result<()> {
                     latency_ms: start.elapsed().as_millis() as i64,
                 },
             )?;
-            print!("{body}");
             if !body.ends_with('\n') {
-                println!();
+                body.push('\n');
             }
+            output::write_stdout(&body)?;
         }
         Cmd::Ingest { path } => {
             let stats = engraph_ingest::ingest_file(&conn, &path)?;
@@ -914,7 +914,7 @@ async fn main() -> Result<()> {
                     elapsed
                 );
             } else {
-                print!("{}", result.text);
+                output::write_stdout(&result.text)?;
             }
         }
         Cmd::Budget { cmd } => match cmd {
@@ -1562,6 +1562,22 @@ fn collapse_cow(text: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(_) => text,
         std::borrow::Cow::Owned(o) => std::borrow::Cow::Owned(o),
     }
+}
+
+/// The shell-style exit code of a finished child: its own code, or `128 +
+/// signal` when a signal killed it (`code()` is `None` there).
+fn exit_code_of(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return 128 + sig;
+        }
+    }
+    1
 }
 
 /// Spawn a wrapped command through `tokio::process` and return its combined

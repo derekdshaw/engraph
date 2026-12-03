@@ -1,6 +1,18 @@
 use engraph_core::telemetry;
 use std::path::{Path, PathBuf};
 
+/// Write to stdout, treating a closed pipe as success. `engraph run … | head`
+/// is a normal pipeline (the pre-bash rewrite keeps display sinks), and Rust
+/// ignores SIGPIPE, so a plain `print!` would panic once `head` exits.
+pub(crate) fn write_stdout(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
 /// Render one repo's `IndexPlan` for `--dry-run`. `indent` prefixes every line
 /// so the workspace view can nest per-repo plans.
 fn describe_plan(plan: &engraph_codegraph::IndexPlan, indent: &str) {

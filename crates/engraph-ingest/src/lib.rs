@@ -14,7 +14,7 @@ mod sweep;
 
 pub use common::COMPRESS_THRESHOLD_TOKENS;
 pub use digest::{SessionDigest, latest_digest};
-pub use ingest::{IngestStats, ingest_file};
+pub use ingest::{CodexHeader, IngestStats, ingest_file, peek_codex_header};
 pub use sweep::{SweepStats, compress_existing};
 #[cfg(test)]
 mod tests {

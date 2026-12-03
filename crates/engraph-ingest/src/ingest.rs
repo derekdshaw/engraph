@@ -62,15 +62,15 @@ struct ParsedLine {
 
 /// Session-level metadata hoisted from a Codex rollout's `session_meta` header
 /// (Codex doesn't repeat these per message, unlike Claude Code).
-struct CodexHeader {
-    session_id: String,
-    cwd: Option<String>,
-    branch: Option<String>,
+pub struct CodexHeader {
+    pub session_id: String,
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
 }
 
 /// Read line 1 and, if it's a Codex `session_meta` header, extract the session
 /// id / cwd / branch. `None` means "not Codex" → treat the file as Claude Code.
-fn peek_codex_header(path: &Path) -> Option<CodexHeader> {
+pub fn peek_codex_header(path: &Path) -> Option<CodexHeader> {
     let f = File::open(path).ok()?;
     let mut line = String::new();
     BufReader::new(f).read_line(&mut line).ok()?;
@@ -177,38 +177,6 @@ fn parse_codex_line(
     }))
 }
 
-/// RAII guard for an explicit BEGIN/COMMIT around a pooled SQLite connection.
-/// Rolls back on drop if `commit()` wasn't called, so an error path doesn't
-/// return the connection to the pool with an open transaction.
-struct TxGuard<'a> {
-    conn: &'a PooledConn,
-    finished: bool,
-}
-
-impl<'a> TxGuard<'a> {
-    fn begin(conn: &'a PooledConn) -> Result<Self> {
-        conn.execute_batch("BEGIN")?;
-        Ok(Self {
-            conn,
-            finished: false,
-        })
-    }
-
-    fn commit(mut self) -> Result<()> {
-        self.conn.execute_batch("COMMIT")?;
-        self.finished = true;
-        Ok(())
-    }
-}
-
-impl Drop for TxGuard<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.conn.execute_batch("ROLLBACK");
-        }
-    }
-}
-
 pub fn ingest_file(conn: &PooledConn, path: &Path) -> Result<IngestStats> {
     let start = Instant::now();
     let abs = path
@@ -295,11 +263,10 @@ pub fn ingest_file(conn: &PooledConn, path: &Path) -> Result<IngestStats> {
     // Sessions that gained a row this pass; their digests are rebuilt below.
     let mut touched = std::collections::BTreeSet::new();
 
-    // Wrap the per-message writes in a single transaction. SQLite WAL mode
-    // fsyncs once per implicit txn; the previous auto-commit path issued ~3
-    // statements per message and proportionally many fsyncs. Per-file batching
-    // is a 5–10× ingest throughput improvement on typical transcripts.
-    let tx_guard = TxGuard::begin(conn)?;
+    // One IMMEDIATE transaction for the per-message writes: WAL fsyncs once per
+    // txn, and taking the write lock up front makes a concurrent ingest wait
+    // instead of failing a read→write upgrade mid-transaction.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
 
     loop {
         line.clear();
@@ -387,7 +354,7 @@ pub fn ingest_file(conn: &PooledConn, path: &Path) -> Result<IngestStats> {
         final_meta.len() as i64,
         &final_meta,
     )?;
-    tx_guard.commit()?;
+    tx.commit()?;
 
     Ok(IngestStats {
         messages_inserted,
