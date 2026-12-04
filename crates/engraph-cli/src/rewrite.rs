@@ -155,41 +155,34 @@ fn split_pipeline(command: &str) -> Option<Vec<String>> {
     let bytes = command.as_bytes();
     let mut segments = Vec::new();
     let mut start = 0usize;
-    let mut i = 0usize;
-    let mut in_single = false;
-    let mut in_double = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && !in_single {
-            i += 2;
-            continue;
+    let mut bail = false;
+    let balanced = walk(command, |i, b, q| {
+        if q != Quote::None {
+            return true;
         }
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-            i += 1;
-            continue;
-        }
-        if b == b'"' && !in_single {
-            in_double = !in_double;
-            i += 1;
-            continue;
-        }
-        if !in_single && !in_double {
-            match b {
-                // `||` is logical-or, not a pipe — bail out of the rewrite.
-                b'|' if bytes.get(i + 1) == Some(&b'|') => return None,
-                b'|' => {
-                    segments.push(command[start..i].to_string());
-                    start = i + 1;
-                }
-                b';' | b'&' | b'<' | b'>' | b'`' => return None,
-                b'$' if bytes.get(i + 1) == Some(&b'(') => return None,
-                _ => {}
+        match b {
+            // `||` is logical-or, not a pipe.
+            b'|' if bytes.get(i + 1) == Some(&b'|') => {
+                bail = true;
+                false
             }
+            b'|' => {
+                segments.push(command[start..i].to_string());
+                start = i + 1;
+                true
+            }
+            b';' | b'&' | b'<' | b'>' | b'`' => {
+                bail = true;
+                false
+            }
+            b'$' if bytes.get(i + 1) == Some(&b'(') => {
+                bail = true;
+                false
+            }
+            _ => true,
         }
-        i += 1;
-    }
-    if in_single || in_double {
+    });
+    if !balanced || bail {
         return None;
     }
     segments.push(command[start..].to_string());
@@ -200,31 +193,15 @@ fn split_pipeline(command: &str) -> Option<Vec<String>> {
 /// Matches the same quote-tracking logic as `has_unquoted_shell_meta`.
 pub(crate) fn has_heredoc(s: &str) -> bool {
     let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-    while i + 1 < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && !in_single {
-            i += 2;
-            continue;
+    let mut found = false;
+    walk(s, |i, b, q| {
+        if q == Quote::None && b == b'<' && bytes.get(i + 1) == Some(&b'<') {
+            found = true;
+            return false;
         }
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-            i += 1;
-            continue;
-        }
-        if b == b'"' && !in_single {
-            in_double = !in_double;
-            i += 1;
-            continue;
-        }
-        if !in_single && !in_double && b == b'<' && bytes[i + 1] == b'<' {
-            return true;
-        }
-        i += 1;
-    }
-    false
+        true
+    });
+    found
 }
 
 /// Peels `sudo`/`env`/`FOO=bar` prefix tokens off argv. Returns the peeled
@@ -311,30 +288,25 @@ fn is_env_assignment(tok: &str) -> bool {
 /// compression.
 fn has_shell_expansion(s: &str) -> bool {
     let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && !in_single {
-            i += 2;
-            continue;
-        }
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-        } else if b == b'"' && !in_single {
-            in_double = !in_double;
-        } else if !in_single && (b == b'$' || b == b'`') {
+    let mut found = false;
+    walk(s, |i, b, q| {
+        if q == Quote::Single {
             return true;
-        } else if !in_single && !in_double {
+        }
+        if b == b'$' || b == b'`' {
+            found = true;
+            return false;
+        }
+        if q == Quote::None {
             let word_start = i == 0 || bytes[i - 1].is_ascii_whitespace();
             if matches!(b, b'*' | b'?' | b'[' | b'{') || (b == b'~' && word_start) {
-                return true;
+                found = true;
+                return false;
             }
         }
-        i += 1;
-    }
-    false
+        true
+    });
+    found
 }
 
 /// Scan for shell operators outside of single/double quotes. Tracks backslash
@@ -343,33 +315,60 @@ fn has_shell_expansion(s: &str) -> bool {
 /// the concern; we err conservative.
 pub(crate) fn has_unquoted_shell_meta(s: &str) -> bool {
     let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
+    let mut found = false;
+    walk(s, |i, b, q| {
+        if q != Quote::None {
+            return true;
+        }
+        match b {
+            b'|' | b';' | b'&' | b'<' | b'>' | b'`' => {
+                found = true;
+                false
+            }
+            b'$' if bytes.get(i + 1) == Some(&b'(') => {
+                found = true;
+                false
+            }
+            _ => true,
+        }
+    });
+    found
+}
+
+/// How a byte sits in `s` while [`walk`] visits it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    None,
+    Single,
+    Double,
+}
+
+/// Visit every byte of `s` outside a quote, with backslash escapes skipped,
+/// tracking single/double quote state once for every caller. `f` gets the
+/// byte index, the byte, and the quote state it is in; returning `false`
+/// stops the walk. Returns whether the quotes were balanced at the end.
+fn walk(s: &str, mut f: impl FnMut(usize, u8, Quote) -> bool) -> bool {
+    let bytes = s.as_bytes();
+    let mut quote = Quote::None;
+    let mut i = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\\' && !in_single {
+        if b == b'\\' && quote != Quote::Single {
             i += 2;
             continue;
         }
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-            i += 1;
-            continue;
-        }
-        if b == b'"' && !in_single {
-            in_double = !in_double;
-            i += 1;
-            continue;
-        }
-        if !in_single && !in_double {
-            match b {
-                b'|' | b';' | b'&' | b'<' | b'>' | b'`' => return true,
-                b'$' if i + 1 < bytes.len() && bytes[i + 1] == b'(' => return true,
-                _ => {}
+        match (quote, b) {
+            (Quote::None, b'\'') => quote = Quote::Single,
+            (Quote::Single, b'\'') => quote = Quote::None,
+            (Quote::None, b'"') => quote = Quote::Double,
+            (Quote::Double, b'"') => quote = Quote::None,
+            _ => {
+                if !f(i, b, quote) {
+                    return true;
+                }
             }
         }
         i += 1;
     }
-    false
+    quote == Quote::None
 }

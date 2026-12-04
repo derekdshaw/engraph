@@ -97,15 +97,15 @@ fn each_worktree_sees_its_own_code_and_not_another_worktree_s() {
     load_overlay(&conn, PROJECT, B, &ops_overlay(), &fixture("base")).unwrap();
 
     // Worktree A: its own symbol, and the unchanged file from the base.
-    install_worktree_view(&conn, PROJECT, A).unwrap();
+    let _view = install_worktree_view(&conn, PROJECT, A).unwrap();
     assert_eq!(names(&conn), vec!["helper", "renamed"]);
 
     // Worktree B is unaffected by A's rename.
-    install_worktree_view(&conn, PROJECT, B).unwrap();
+    let _view = install_worktree_view(&conn, PROJECT, B).unwrap();
     assert_eq!(names(&conn), vec!["caller", "helper"]);
 
     // A checkout with no overlay reads the base.
-    install_worktree_view(&conn, PROJECT, "/wt/none").unwrap();
+    let _view = install_worktree_view(&conn, PROJECT, "/wt/none").unwrap();
     assert_eq!(names(&conn), vec!["caller", "helper"]);
 
     // The base tables themselves never changed.
@@ -132,7 +132,7 @@ fn a_file_the_worktree_deleted_takes_its_symbols_and_their_edges() {
         deleted: true,
     }];
     load_overlay(&conn, PROJECT, A, &files, &fixture("base")).unwrap();
-    install_worktree_view(&conn, PROJECT, A).unwrap();
+    let _view = install_worktree_view(&conn, PROJECT, A).unwrap();
     assert_eq!(names(&conn), vec!["caller"], "helper is gone from the view");
 
     // `caller` still has its row, and the edge to the symbol the view no
@@ -154,7 +154,7 @@ fn the_neighborhood_of_a_changed_file_comes_from_the_overlay() {
     let conn = pool.get().unwrap();
     load(&conn, PROJECT, &fixture("base")).unwrap();
     load_overlay(&conn, PROJECT, A, &ops_overlay(), &fixture("renamed")).unwrap();
-    install_worktree_view(&conn, PROJECT, A).unwrap();
+    let _view = install_worktree_view(&conn, PROJECT, A).unwrap();
 
     // The worktree's own name resolves...
     let n = subgraph_for(&conn, "renamed", 30).unwrap();
@@ -179,7 +179,7 @@ fn the_view_is_read_only_and_leaves_the_base_reachable() {
     let conn = pool.get().unwrap();
     load(&conn, PROJECT, &fixture("base")).unwrap();
     load_overlay(&conn, PROJECT, A, &ops_overlay(), &fixture("renamed")).unwrap();
-    install_worktree_view(&conn, PROJECT, A).unwrap();
+    let _view = install_worktree_view(&conn, PROJECT, A).unwrap();
 
     // A write through the shadowed name is refused, which is what keeps a
     // loader off a connection with a view installed.

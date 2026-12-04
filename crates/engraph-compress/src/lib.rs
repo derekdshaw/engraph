@@ -33,7 +33,6 @@ mod stopwords;
 pub use sentinel::{ALGO_ID, SENTINEL, is_compressed};
 
 use engraph_core::tokens;
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressKind {
@@ -85,12 +84,12 @@ impl CompressResult {
     }
 
     pub fn original_hash_hex(&self) -> String {
-        hex_encode(&self.original_hash)
+        engraph_core::utils::hex(&self.original_hash)
     }
 }
 
 pub fn compress(input: CompressInput<'_>) -> CompressResult {
-    let orig_hash = hash_bytes(input.text.as_bytes());
+    let orig_hash = engraph_core::utils::sha256(input.text.as_bytes());
 
     // 1. Sentinel check (idempotency fast path). No integrity validation:
     // arbitrary content starting with the sentinel round-trips. The contract
@@ -176,20 +175,6 @@ fn normalize_whitespace(s: &str) -> String {
     }
     while out.ends_with("\n\n") {
         out.pop();
-    }
-    out
-}
-
-fn hash_bytes(b: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b);
-    h.finalize().into()
-}
-
-pub(crate) fn hex_encode(b: &[u8]) -> String {
-    let mut out = String::with_capacity(b.len() * 2);
-    for byte in b {
-        out.push_str(&format!("{:02x}", byte));
     }
     out
 }

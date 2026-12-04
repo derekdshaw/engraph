@@ -74,7 +74,7 @@ pub(crate) fn run_session_start_hook(conn: &db::PooledConn, client: HookClient) 
         }
         // Ahead of decisions: those alone overflow MAX_BRIEF_BYTES, so anything
         // after them is truncated away. Digests are keyed by the raw cwd.
-        let last = engraph_ingest::latest_digest(conn, &[project, cwd], session_id.as_deref())?;
+        let last = engraph_ingest::latest_digest(conn, &[project], session_id.as_deref())?;
         if let Some((d, (prompt, reply))) = last.as_ref().and_then(|d| Some((d, d.last_turn()?))) {
             signal_sections.push(format!(
                 "## last session ({} UTC; full digest: `engraph resume`)",
@@ -173,7 +173,7 @@ fn auto_index_enabled() -> bool {
 /// client protocol, so the child's can't go there, and `/dev/null` would hide
 /// indexer failures.
 pub(crate) fn auto_index_log_path() -> Option<PathBuf> {
-    Some(db::default_db_path().parent()?.join("auto-index.log"))
+    Some(db::default_db_path().ok()?.parent()?.join("auto-index.log"))
 }
 
 /// The log opened for appending, with a dated header for this run written
@@ -392,20 +392,8 @@ fn codex_sessions_dir() -> Option<PathBuf> {
 }
 
 fn codex_transcript_project(path: &Path) -> Option<String> {
-    use std::io::BufRead;
-
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut first_line = String::new();
-    if reader.read_line(&mut first_line).ok()? == 0 {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_str(first_line.trim()).ok()?;
-    if v.get("type").and_then(|t| t.as_str()) != Some("session_meta") {
-        return None;
-    }
-    let cwd = v.pointer("/payload/cwd").and_then(|c| c.as_str())?;
-    Some(crate::canonical_repo_key(Path::new(cwd)))
+    let cwd = engraph_ingest::peek_codex_header(path)?.cwd?;
+    Some(crate::canonical_repo_key(Path::new(&cwd)))
 }
 
 /// Locate the directory holding this project's transcripts. Prefer the parent
@@ -447,21 +435,7 @@ fn first_line_clipped(s: &str) -> String {
 }
 
 fn truncate_to_bytes(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let marker_len = TRUNCATE_MARKER.len();
-    if max <= marker_len {
-        // No room for content; emit marker alone, clipped to max.
-        return TRUNCATE_MARKER.chars().take(max).collect();
-    }
-    let mut cut = max - marker_len;
-    while !s.is_char_boundary(cut) && cut > 0 {
-        cut -= 1;
-    }
-    let mut out = s[..cut].to_string();
-    out.push_str(TRUNCATE_MARKER);
-    out
+    engraph_core::text::truncate_bytes(s, max, TRUNCATE_MARKER)
 }
 
 fn recent_do_not_repeat(conn: &db::PooledConn, project: &str, limit: i64) -> Result<Vec<String>> {
@@ -634,9 +608,9 @@ pub(crate) fn run_post_read_hook(conn: &db::PooledConn) -> Result<()> {
     };
     // The listing comes from the view of the checkout the file is in, so a
     // worktree sees the symbols of its own copy (plan 10, step 13).
-    if let Some(dir) = Path::new(file_path).parent() {
-        crate::use_worktree_view(conn, dir);
-    }
+    let _view = Path::new(file_path)
+        .parent()
+        .and_then(|dir| crate::use_worktree_view(conn, dir));
     let entities =
         engraph_codegraph::subgraph::entities_in_file(conn, project.as_deref(), &indexed_path, 30);
     let context = match &entities {

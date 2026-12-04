@@ -164,7 +164,11 @@ pub fn record_indexed_commit(
     commit: Option<&str>,
     mode: &IndexMode,
 ) -> Result<()> {
-    conn.execute(
+    // The DELETE covers nested subtrees, so it cannot be an exact-key upsert:
+    // wrap both statements so a failed insert never leaves the project with
+    // its index state deleted (which would silently look "never indexed").
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
         "DELETE FROM index_state
          WHERE project = ?1
            AND (?2 = '' OR subtree = ?2 OR substr(subtree, 1, length(?2) + 1) = ?2 || '/')",
@@ -174,7 +178,7 @@ pub fn record_indexed_commit(
         // Sub-second `indexed_at`: the untracked-file divergence check
         // compares file mtimes against it, and the column default is whole
         // seconds — too coarse for a file created moments after the index.
-        conn.execute(
+        tx.execute(
             "INSERT INTO index_state (project, subtree, commit_sha, source, lang, bazel_symbols, \
              go_tags, go_tests, normalization, indexed_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, strftime('%Y-%m-%d %H:%M:%f','now'))",
@@ -191,6 +195,7 @@ pub fn record_indexed_commit(
             ],
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 

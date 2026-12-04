@@ -132,26 +132,47 @@ pub struct GainRow {
     pub saved_tokens: Option<i64>,
 }
 
-pub(crate) fn saved_for(kind: &str, feature: &str, input: i64, output: i64) -> Option<i64> {
-    match (kind, feature) {
-        ("compress" | "wrapped_cmd", _) => Some(input - output),
-        // The codegraph subgraph replaces reading a symbol's definition file:
-        // `input` is that avoided-read baseline, `output` the subgraph body.
-        (_, "subgraph") => Some((input - output).max(0)),
-        _ => None,
+/// Where an event's tokens carry a savings semantic, and how its saving is
+/// computed. The one Rust definition; [`SAVINGS_WHERE`] and [`SAVED_EXPR`] are
+/// its SQL mirror, and `savings_rust_and_sql_agree` pins them together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SavingsClass {
+    /// Pre-compression baseline minus the produced size.
+    Compression,
+    /// An avoided read minus the subgraph body, never negative.
+    AvoidedRead,
+}
+
+impl SavingsClass {
+    pub(crate) fn of(kind: &str, feature: &str) -> Option<Self> {
+        match (kind, feature) {
+            ("compress" | "wrapped_cmd", _) => Some(Self::Compression),
+            (_, "subgraph") => Some(Self::AvoidedRead),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn saved(self, input: i64, output: i64) -> i64 {
+        match self {
+            Self::Compression => input - output,
+            Self::AvoidedRead => (input - output).max(0),
+        }
     }
 }
 
-/// SQL mirror of `saved_for`: the rows where input/output carries a savings
-/// semantic. Every aggregate report (summary, temporal, scope, graph) filters
-/// through this so non-savings rows — `recall`, `hook`, and especially `index`
-/// (millions of input tokens, 0 output) — never inflate the numbers. Keep in
-/// lockstep with `saved_for`.
+pub(crate) fn saved_for(kind: &str, feature: &str, input: i64, output: i64) -> Option<i64> {
+    SavingsClass::of(kind, feature).map(|c| c.saved(input, output))
+}
+
+/// SQL mirror of [`SavingsClass::of`]: the rows where input/output carries a
+/// savings semantic. Every aggregate report (summary, temporal, scope, graph)
+/// filters through this so non-savings rows — `recall`, `hook`, and especially
+/// `index` (millions of input tokens, 0 output) — never inflate the numbers.
 pub(crate) const SAVINGS_WHERE: &str =
     "(kind IN ('compress','wrapped_cmd') OR feature = 'subgraph')";
 
-/// Per-group saved expression, matching `saved_for` (subgraph clamps at 0).
-/// Used inside aggregate queries already scoped by `SAVINGS_WHERE`.
+/// Per-group saved expression, matching [`SavingsClass::saved`]. Used inside
+/// aggregate queries already scoped by `SAVINGS_WHERE`.
 pub(crate) const SAVED_EXPR: &str = "COALESCE(SUM(CASE WHEN feature='subgraph' \
           THEN MAX(input_tokens - output_tokens, 0) \
           ELSE input_tokens - output_tokens END),0)";
@@ -584,6 +605,42 @@ mod tests {
     use super::*;
     use crate::db::open_pool;
     use tempfile::tempdir;
+
+    #[test]
+    fn savings_rust_and_sql_agree() {
+        // One row per (kind, feature) the reports can see, including the
+        // non-savings kinds: the SQL summary must equal the Rust sum.
+        let dir = tempdir().unwrap();
+        let pool = open_pool(&dir.path().join("t.db")).unwrap();
+        let conn = pool.get().unwrap();
+        let cases = [
+            (EventKind::Compress, "compress", 100, 40),
+            (EventKind::WrappedCmd, "output_filter", 80, 20),
+            (EventKind::Retrieve, "subgraph", 50, 70), // clamps at 0
+            (EventKind::Retrieve, "recall", 10, 0),
+            (EventKind::Hook, "session_brief", 0, 5),
+            (EventKind::Index, "codegraph_index", 900, 0),
+        ];
+        let mut expected = 0;
+        for (kind, feature, input, output) in cases {
+            expected += saved_for(kind.as_str(), feature, input, output).unwrap_or(0);
+            record_event(
+                &conn,
+                EventInput {
+                    session_id: None,
+                    kind,
+                    feature,
+                    filter_id: None,
+                    input_tokens: input,
+                    output_tokens: output,
+                    latency_ms: 0,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(gain_summary(&conn).unwrap().saved_tokens, expected);
+        assert_eq!(expected, 100 - 40 + 80 - 20);
+    }
 
     #[test]
     fn record_and_report() {

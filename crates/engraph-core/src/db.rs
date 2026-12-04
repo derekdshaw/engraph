@@ -51,13 +51,16 @@ impl r2d2::CustomizeConnection<Connection, rusqlite::Error> for Pragmas {
     }
 }
 
-pub fn default_db_path() -> PathBuf {
+pub fn default_db_path() -> Result<PathBuf> {
     if let Ok(p) = std::env::var("ENGRAPH_DB_PATH") {
-        return PathBuf::from(p);
+        return Ok(PathBuf::from(p));
     }
     let base = dirs::data_local_dir()
-        .unwrap_or_else(|| dirs::home_dir().expect("HOME").join(".local/share"));
-    base.join("engraph").join("engraph.db")
+        .or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))
+        .ok_or_else(|| {
+            crate::Error::Config("no data directory: set ENGRAPH_DB_PATH or HOME".into())
+        })?;
+    Ok(base.join("engraph").join("engraph.db"))
 }
 
 pub fn open_pool(path: &Path) -> Result<Pool> {
@@ -85,7 +88,7 @@ pub fn open_pool(path: &Path) -> Result<Pool> {
 }
 
 pub fn open_default_pool() -> Result<Pool> {
-    open_pool(&default_db_path())
+    open_pool(&default_db_path()?)
 }
 
 #[cfg(test)]

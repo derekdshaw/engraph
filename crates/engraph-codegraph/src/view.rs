@@ -49,7 +49,11 @@ const RELATION_COLUMNS: &str =
 ///
 /// Rows of other projects are never hidden: a monorepo's sibling project and
 /// a cross-repo reference read as before.
-pub fn install_worktree_view(conn: &PooledConn, project: &str, worktree: &str) -> Result<()> {
+pub fn install_worktree_view<'a>(
+    conn: &'a PooledConn,
+    project: &str,
+    worktree: &str,
+) -> Result<WorktreeView<'a>> {
     let wt = quote(worktree);
     let proj = quote(project);
     let sql = format!(
@@ -89,7 +93,19 @@ pub fn install_worktree_view(conn: &PooledConn, project: &str, worktree: &str) -
                    );"
     );
     conn.execute_batch(&sql)?;
-    Ok(())
+    Ok(WorktreeView { conn })
+}
+
+/// An installed worktree view. It shadows `entities`/`relations` on the
+/// connection until dropped, when the base tables are restored.
+pub struct WorktreeView<'a> {
+    conn: &'a PooledConn,
+}
+
+impl Drop for WorktreeView<'_> {
+    fn drop(&mut self) {
+        let _ = clear_worktree_view(self.conn);
+    }
 }
 
 /// Drop the view, so this connection reads the base tables again.

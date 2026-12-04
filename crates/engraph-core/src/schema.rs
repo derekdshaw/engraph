@@ -476,6 +476,43 @@ const MIGRATIONS: &[&str] = &[
         indexed_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     "#,
+    // v22 — one active scope per (kind, name). `ensure_project_scope` is a
+    // SELECT-then-INSERT, and concurrent hooks (SessionStart + SessionEnd)
+    // could both insert, leaving duplicate project scopes that multiply every
+    // scoped recall hit through scope_members. Merge duplicates onto the
+    // oldest id (uuid v7 is time-ordered, so MIN(id) is the oldest), repoint
+    // members and child scopes, then enforce uniqueness with a partial index
+    // (archived scopes may share a name with an active one).
+    r#"
+    DROP TABLE IF EXISTS scope_keep;
+    CREATE TEMP TABLE scope_keep AS
+        SELECT kind, name, MIN(id) AS keep_id
+        FROM scopes WHERE archived = 0 GROUP BY kind, name;
+
+    UPDATE OR IGNORE scope_members
+       SET scope_id = (SELECT k.keep_id FROM scope_keep k
+                         JOIN scopes s ON s.id = scope_members.scope_id
+                          AND s.kind = k.kind AND s.name = k.name);
+
+    DELETE FROM scope_members
+     WHERE scope_id IN (SELECT id FROM scopes WHERE archived = 0)
+       AND scope_id NOT IN (SELECT keep_id FROM scope_keep);
+
+    UPDATE scopes
+       SET parent_id = (SELECT k.keep_id FROM scope_keep k
+                          JOIN scopes s ON s.id = scopes.parent_id
+                           AND s.kind = k.kind AND s.name = k.name)
+     WHERE parent_id IN (SELECT id FROM scopes WHERE archived = 0)
+       AND parent_id NOT IN (SELECT keep_id FROM scope_keep);
+
+    DELETE FROM scopes
+     WHERE archived = 0 AND id NOT IN (SELECT keep_id FROM scope_keep);
+
+    DROP TABLE scope_keep;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_scopes_kind_name_active
+        ON scopes(kind, name) WHERE archived = 0;
+    "#,
 ];
 
 pub fn current_version(conn: &Connection) -> Result<i64> {
@@ -694,6 +731,81 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, ("drivers".into(), None, 0));
+    }
+
+    #[test]
+    fn migrates_v21_duplicate_scopes_to_one_active_scope() {
+        // Two hooks raced and inserted the same project scope. v22 merges them
+        // onto the oldest id, repoints members and child scopes, then enforces
+        // uniqueness for active scopes only.
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = conn.transaction().unwrap();
+        for (i, sql) in MIGRATIONS[..21].iter().enumerate() {
+            tx.execute_batch(sql).unwrap();
+            tx.execute(
+                "INSERT INTO migrations (version) VALUES (?1)",
+                [i as i64 + 1],
+            )
+            .unwrap();
+        }
+        tx.execute_batch(
+            "INSERT INTO scopes (id, parent_id, kind, name) VALUES
+                 ('s1', NULL, 'project', '/p'),
+                 ('s2', NULL, 'project', '/p'),
+                 ('topic', 's2', 'topic', 't');
+             INSERT INTO scope_members (scope_id, target_kind, target_id) VALUES
+                 ('s1', 'message', 'm1'),
+                 ('s2', 'message', 'm1'),
+                 ('s2', 'message', 'm2');",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        run_migrations(&mut conn).unwrap();
+
+        let active: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM scopes WHERE kind='project' AND name='/p' AND archived=0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active, 1);
+        let parent: String = conn
+            .query_row("SELECT parent_id FROM scopes WHERE id='topic'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(parent, "s1");
+        let members: Vec<(String, String)> = conn
+            .prepare("SELECT scope_id, target_id FROM scope_members ORDER BY target_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            members,
+            vec![
+                ("s1".to_string(), "m1".to_string()),
+                ("s1".to_string(), "m2".to_string())
+            ]
+        );
+        // Archived duplicates stay allowed; a second active one does not.
+        conn.execute(
+            "INSERT INTO scopes (id, parent_id, kind, name, archived)
+             VALUES ('s3', NULL, 'project', '/p', 1)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO scopes (id, parent_id, kind, name) VALUES ('s4', NULL, 'project', '/p')",
+                [],
+            )
+            .is_err()
+        );
     }
 
     #[test]

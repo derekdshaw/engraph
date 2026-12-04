@@ -168,28 +168,17 @@ fn extract_symbol(pattern: &str) -> Option<SymbolQuery> {
 }
 
 /// `(project, file_path)` of the entities a lookup names, at most 9 (the
-/// gate only needs to know whether there are more than 8). Same rule as
-/// `engraph subgraph` (`MATCH_WHERE_SQL`): by name, by exact moniker, or by
-/// qualified name, with global symbols shadowing locals.
+/// gate only needs to know whether there are more than 8). Same query as
+/// `engraph subgraph`: by name, by exact moniker, or by qualified name, with
+/// global symbols shadowing locals.
 fn entities_matching(
     conn: &db::PooledConn,
     symbol: &str,
     qualified: &str,
 ) -> Option<Vec<(Option<String>, Option<String>)>> {
-    let sql = format!(
-        "SELECT project, file_path FROM entities WHERE {} LIMIT 9",
-        engraph_codegraph::MATCH_WHERE_SQL
-    );
-    let mut stmt = conn.prepare(&sql).ok()?;
-    stmt.query_map(rusqlite::params![symbol, qualified], |r| {
-        Ok((
-            r.get::<_, Option<String>>(0)?,
-            r.get::<_, Option<String>>(1)?,
-        ))
-    })
-    .ok()?
-    .collect::<rusqlite::Result<Vec<_>>>()
-    .ok()
+    engraph_codegraph::entities_matching(conn, symbol, qualified, 9, None)
+        .ok()
+        .map(|rows| rows.into_iter().map(|e| (e.project, e.file_path)).collect())
 }
 
 /// Shared subgraph-redirect message generator. Returns Some(reason) when the
@@ -205,9 +194,7 @@ pub(crate) fn try_subgraph_redirect(
 ) -> Option<String> {
     let query = extract_symbol(pattern)?;
     // Everything below reads the view of this checkout (plan 10, step 13).
-    if let Some(cwd) = cwd {
-        crate::use_worktree_view(conn, cwd);
-    }
+    let _view = cwd.and_then(|cwd| crate::use_worktree_view(conn, cwd));
     // A path (`Config::new`) is matched as a whole against `qualified_name`
     // first; only when nothing has that qualified name does its last segment
     // count as a plain name lookup.

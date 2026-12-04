@@ -7,7 +7,6 @@
 use anyhow::Result;
 use engraph_core::db::PooledConn;
 use serde::Serialize;
-use std::fmt::Write;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EntityRow {
@@ -168,7 +167,7 @@ const TEST_PATH_SQL: &str =
 /// variable name used in a few files would otherwise make the grep redirect
 /// deny a search that `subgraph` can only answer with a list of locations.
 /// The query using it must select `FROM entities` without an alias.
-pub const MATCH_WHERE_SQL: &str = "(name = ?1 OR id = ?1 OR qualified_name = ?2)
+const MATCH_WHERE_SQL: &str = "(name = ?1 OR id = ?1 OR qualified_name = ?2)
     AND (id NOT LIKE 'local %'
          OR (EXISTS (SELECT 1 FROM relations r WHERE r.src_entity = entities.id)
              AND NOT EXISTS (SELECT 1 FROM entities g
@@ -176,16 +175,17 @@ pub const MATCH_WHERE_SQL: &str = "(name = ?1 OR id = ?1 OR qualified_name = ?2)
                                AND g.id NOT LIKE 'local %'
                                AND g.project IS entities.project)))";
 
-fn resolve_matches(
+/// The entities a lookup names, ordered by how likely each is the one meant:
+/// an exact moniker, then the caller's project, then files that are not
+/// tests, then types before members. The query owns `MATCH_WHERE_SQL`'s
+/// alias-free `entities` contract, so callers cannot break it.
+pub fn entities_matching(
     conn: &PooledConn,
     symbol: &str,
+    qualified: &str,
+    limit: usize,
     current_project: Option<&str>,
 ) -> Result<Vec<EntityRow>> {
-    // Match by name (the common case), by exact moniker, or by qualified
-    // name (`Config.new` when plain `new` is shared by many types). Limit to
-    // 8 — more than that is a sign the user needs a more specific identifier;
-    // the order decides which 8 survive: an exact moniker, then the caller's
-    // project, then files that are not tests, then types before members.
     let mut stmt = conn.prepare(&format!(
         "SELECT id, name, qualified_name, project, file_path, line_range, signature
          FROM entities
@@ -196,15 +196,27 @@ fn resolve_matches(
                   (CASE WHEN id LIKE '%#' THEN 0 ELSE 1 END),
                   COALESCE(qualified_name, name),
                   COALESCE(file_path, '')
-         LIMIT 8"
+         LIMIT ?4"
     ))?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![symbol, qualified, current_project, limit as i64],
+            row_to_entity,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn resolve_matches(
+    conn: &PooledConn,
+    symbol: &str,
+    current_project: Option<&str>,
+) -> Result<Vec<EntityRow>> {
+    // Match by name (the common case), by exact moniker, or by qualified
+    // name (`Config.new` when plain `new` is shared by many types). Limit to
+    // 8 — more than that is a sign the user needs a more specific identifier.
     for qualified in qualified_candidates(symbol) {
-        let rows = stmt
-            .query_map(
-                rusqlite::params![symbol, qualified, current_project],
-                row_to_entity,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = entities_matching(conn, symbol, &qualified, 8, current_project)?;
         if !rows.is_empty() {
             return Ok(rows);
         }
@@ -575,12 +587,11 @@ fn push_capped(out: &mut String, s: &str, cap: usize) {
     if s.len() <= room {
         out.push_str(s);
     } else {
-        // Cut at a char boundary.
-        let mut end = room;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        let _ = write!(out, "{}\n…[truncated]\n", &s[..end]);
+        out.push_str(&engraph_core::text::truncate_bytes(
+            s,
+            room,
+            "\n…[truncated]\n",
+        ));
     }
 }
 

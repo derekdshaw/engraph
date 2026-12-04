@@ -113,6 +113,9 @@ pub(crate) enum Cmd {
         #[arg(long, default_value_t = 1000)]
         batch: usize,
     },
+    /// Rewrite stored project keys (sessions, context_items, scopes) to the
+    /// canonical repo key (the main worktree), merging duplicate scopes.
+    BackfillProjectKeys,
     /// Initialize the embedding model on disk (downloads if absent).
     /// Available only when built with `--features embeddings`.
     #[cfg(feature = "embeddings")]
@@ -127,123 +130,7 @@ pub(crate) enum Cmd {
     },
     /// Build / refresh the codegraph for a repo by running a SCIP indexer
     /// (or loading a prebuilt index.scip).
-    #[command(group(
-        clap::ArgGroup::new("discovery")
-            .args(["workspace", "recursive"])
-            .multiple(true)
-    ))]
-    Index {
-        /// Path to repo root
-        #[arg(default_value = ".")]
-        repo: PathBuf,
-        /// Use a prebuilt SCIP file instead of running a driver
-        #[arg(long)]
-        scip: Option<PathBuf>,
-        /// Load externally-produced SCIP files from a manifest (TSV:
-        /// `<repo-relative-root>\t<scip-file>` per line; `#` comments allowed).
-        /// engraph rebases each to repo-root, merges, and loads once. Mutually
-        /// exclusive with --scip / --lang / --workspace / --bazel-symbols.
-        #[arg(long, conflicts_with_all = ["scip", "lang", "workspace", "bazel_symbols"])]
-        scip_manifest: Option<PathBuf>,
-        /// Force a driver: rust-analyzer, scip-python, scip-go, scip-typescript, scip-java
-        #[arg(long)]
-        lang: Option<String>,
-        /// Project key for the indexed entities (default: the main worktree's
-        /// path; a monorepo subdirectory refreshes its part of that project)
-        #[arg(long)]
-        project: Option<String>,
-        /// Index every sub-repo under this directory (Phase 2.2 cross-repo).
-        /// Mutually exclusive with --scip and --lang.
-        #[arg(long, conflicts_with_all = ["scip", "lang"])]
-        workspace: Option<PathBuf>,
-        /// Also drive scip-java / scip-go / scip-typescript via Bazel-resolved
-        /// sources after the target-level pass (Phase 2.3 #2). Heavy: implies
-        /// toolchain downloads and full builds via Bazel. Defaults: ON for
-        /// `--workspace` (one-time hit, full coverage), OFF for single-repo
-        /// runs. Use `--no-bazel-symbols` to override the workspace default.
-        #[arg(long, conflicts_with = "no_bazel_symbols")]
-        bazel_symbols: bool,
-        /// Disable symbol-level Bazel indexing in `--workspace` mode where it
-        /// is on by default. No effect outside `--workspace`.
-        #[arg(long, conflicts_with = "bazel_symbols")]
-        no_bazel_symbols: bool,
-        /// Go build tags for scip-go, comma-separated (`integration,e2e`):
-        /// files behind `//go:build` lines that need them get indexed.
-        /// `--if-changed` repeats the tags of the recorded run.
-        #[arg(long, conflicts_with_all = ["scip", "scip_manifest"], value_parser = parse_go_tags)]
-        go_tags: Option<String>,
-        /// With --bazel-symbols, let scip-go index `_test.go` files too (the
-        /// Bazel Go pass skips them by default; the Go driver always indexes
-        /// them). `--if-changed` repeats it.
-        #[arg(long, conflicts_with_all = ["scip", "scip_manifest"])]
-        go_tests: bool,
-        /// Prune orphan entities before indexing and stale SCIP symbols after
-        /// loading, limited to the indexers that ran and the indexed
-        /// directory. On by default; use --no-gc to disable.
-        #[arg(long, conflicts_with = "no_gc")]
-        gc: bool,
-        /// Disable index GC/stale-symbol pruning (see --gc).
-        #[arg(long, conflicts_with = "gc")]
-        no_gc: bool,
-        /// Recurse into subdirectories to discover every project (not just the
-        /// immediate children of --workspace): prunes build/dep dirs
-        /// (node_modules, target, vendor, …), stops at Bazel roots, and
-        /// skips the members of a workspace above them (Cargo `[workspace]`,
-        /// pnpm/yarn workspaces; nested Python and Java projects; never a Go
-        /// module). Implies workspace-style
-        /// indexing rooted at --workspace (or the positional repo).
-        #[arg(long, conflicts_with_all = ["scip", "scip_manifest", "lang"])]
-        recursive: bool,
-        /// With --recursive: the deepest directory level below the workspace
-        /// root that discovery examines (the root is level 0).
-        #[arg(long, requires = "recursive", default_value_t = engraph_codegraph::RECURSIVE_MAX_DEPTH)]
-        max_depth: usize,
-        /// With --workspace or --recursive: keep only the discovered projects
-        /// whose path below the workspace root matches a glob (`.` is the
-        /// root). `*` stays within one level, `**` crosses levels, and a glob
-        /// matches only the path it names. Repeat to add globs.
-        #[arg(long, value_name = "GLOB", requires = "discovery")]
-        include: Vec<String>,
-        /// With --workspace or --recursive: drop the discovered projects whose
-        /// path below the workspace root matches a glob. Same glob rules as
-        /// --include; when both match a project, --exclude wins with a
-        /// warning. Repeat to add globs.
-        #[arg(long, value_name = "GLOB", requires = "discovery")]
-        exclude: Vec<String>,
-        /// Preview what would be indexed (chosen path, drivers, symbol-level
-        /// languages, discovered repos) without spawning any indexer, running
-        /// Bazel, or writing the codegraph. Composes with all other flags.
-        #[arg(long)]
-        dry_run: bool,
-        /// Re-index only the parts of this repo's existing index whose files
-        /// changed since they were indexed: each `index_state` row (whole repo
-        /// or sub-project) is checked with `git diff --quiet <commit> --
-        /// <subtree>` and re-run if it differs. A repo with no recorded index
-        /// is left alone, so an explicit `engraph index` must come first. The
-        /// SessionStart hook runs this in the background.
-        #[arg(long, conflicts_with_all = ["scip", "scip_manifest", "lang", "project", "workspace", "recursive"])]
-        if_changed: bool,
-        /// Index the **base graph** from this checkout and make it the base
-        /// checkout: the graph every worktree of the repo reads. Without it,
-        /// an index run in a checkout that is not the base writes that
-        /// checkout's overlay instead. Use it to move the base to another
-        /// checkout, and in a bare-repo layout, where no checkout is the main
-        /// worktree.
-        #[arg(long, conflicts_with_all = ["overlay", "if_changed"])]
-        full: bool,
-        /// Index this checkout's **overlay**: the files that differ from the
-        /// base commit, and only those. The indexers run over the crates,
-        /// packages or modules holding those files, and the rows land under
-        /// this checkout, so the graph every other worktree reads is
-        /// unchanged. A checkout that matches the base clears its overlay.
-        #[arg(long, conflicts_with_all = ["scip", "scip_manifest", "lang", "project", "workspace", "recursive", "if_changed"])]
-        overlay: bool,
-        /// Mark this `--if-changed` run as started automatically (the
-        /// SessionStart hook passes it): its telemetry event is recorded with
-        /// filter `auto` instead of `if_changed`.
-        #[arg(long, requires = "if_changed")]
-        auto: bool,
-    },
+    Index(IndexArgs),
     /// Show a 2-hop markdown neighborhood for a symbol from the codegraph
     Subgraph {
         /// Symbol name or full SCIP moniker
@@ -311,6 +198,125 @@ pub(crate) enum Cmd {
         #[arg(long)]
         project: Option<String>,
     },
+}
+
+#[derive(clap::Args)]
+#[command(group(
+    clap::ArgGroup::new("discovery")
+        .args(["workspace", "recursive"])
+        .multiple(true)
+))]
+pub(crate) struct IndexArgs {
+    /// Path to repo root
+    #[arg(default_value = ".")]
+    pub(crate) repo: PathBuf,
+    /// Use a prebuilt SCIP file instead of running a driver
+    #[arg(long)]
+    pub(crate) scip: Option<PathBuf>,
+    /// Load externally-produced SCIP files from a manifest (TSV:
+    /// `<repo-relative-root>\t<scip-file>` per line; `#` comments allowed).
+    /// engraph rebases each to repo-root, merges, and loads once. Mutually
+    /// exclusive with --scip / --lang / --workspace / --bazel-symbols.
+    #[arg(long, conflicts_with_all = ["scip", "lang", "workspace", "bazel_symbols"])]
+    pub(crate) scip_manifest: Option<PathBuf>,
+    /// Force a driver: rust-analyzer, scip-python, scip-go, scip-typescript, scip-java
+    #[arg(long)]
+    pub(crate) lang: Option<String>,
+    /// Project key for the indexed entities (default: the main worktree's
+    /// path; a monorepo subdirectory refreshes its part of that project)
+    #[arg(long)]
+    pub(crate) project: Option<String>,
+    /// Index every sub-repo under this directory (Phase 2.2 cross-repo).
+    /// Mutually exclusive with --scip and --lang.
+    #[arg(long, conflicts_with_all = ["scip", "lang"])]
+    pub(crate) workspace: Option<PathBuf>,
+    /// Also drive scip-java / scip-go / scip-typescript via Bazel-resolved
+    /// sources after the target-level pass (Phase 2.3 #2). Heavy: implies
+    /// toolchain downloads and full builds via Bazel. Defaults: ON for
+    /// `--workspace` (one-time hit, full coverage), OFF for single-repo
+    /// runs. Use `--no-bazel-symbols` to override the workspace default.
+    #[arg(long, conflicts_with = "no_bazel_symbols")]
+    pub(crate) bazel_symbols: bool,
+    /// Disable symbol-level Bazel indexing in `--workspace` mode where it
+    /// is on by default. No effect outside `--workspace`.
+    #[arg(long, conflicts_with = "bazel_symbols")]
+    pub(crate) no_bazel_symbols: bool,
+    /// Go build tags for scip-go, comma-separated (`integration,e2e`):
+    /// files behind `//go:build` lines that need them get indexed.
+    /// `--if-changed` repeats the tags of the recorded run.
+    #[arg(long, conflicts_with_all = ["scip", "scip_manifest"], value_parser = parse_go_tags)]
+    pub(crate) go_tags: Option<String>,
+    /// With --bazel-symbols, let scip-go index `_test.go` files too (the
+    /// Bazel Go pass skips them by default; the Go driver always indexes
+    /// them). `--if-changed` repeats it.
+    #[arg(long, conflicts_with_all = ["scip", "scip_manifest"])]
+    pub(crate) go_tests: bool,
+    /// Prune orphan entities before indexing and stale SCIP symbols after
+    /// loading, limited to the indexers that ran and the indexed
+    /// directory. On by default; use --no-gc to disable.
+    #[arg(long, conflicts_with = "no_gc")]
+    pub(crate) gc: bool,
+    /// Disable index GC/stale-symbol pruning (see --gc).
+    #[arg(long, conflicts_with = "gc")]
+    pub(crate) no_gc: bool,
+    /// Recurse into subdirectories to discover every project (not just the
+    /// immediate children of --workspace): prunes build/dep dirs
+    /// (node_modules, target, vendor, …), stops at Bazel roots, and
+    /// skips the members of a workspace above them (Cargo `[workspace]`,
+    /// pnpm/yarn workspaces; nested Python and Java projects; never a Go
+    /// module). Implies workspace-style
+    /// indexing rooted at --workspace (or the positional repo).
+    #[arg(long, conflicts_with_all = ["scip", "scip_manifest", "lang"])]
+    pub(crate) recursive: bool,
+    /// With --recursive: the deepest directory level below the workspace
+    /// root that discovery examines (the root is level 0).
+    #[arg(long, requires = "recursive", default_value_t = engraph_codegraph::RECURSIVE_MAX_DEPTH)]
+    pub(crate) max_depth: usize,
+    /// With --workspace or --recursive: keep only the discovered projects
+    /// whose path below the workspace root matches a glob (`.` is the
+    /// root). `*` stays within one level, `**` crosses levels, and a glob
+    /// matches only the path it names. Repeat to add globs.
+    #[arg(long, value_name = "GLOB", requires = "discovery")]
+    pub(crate) include: Vec<String>,
+    /// With --workspace or --recursive: drop the discovered projects whose
+    /// path below the workspace root matches a glob. Same glob rules as
+    /// --include; when both match a project, --exclude wins with a
+    /// warning. Repeat to add globs.
+    #[arg(long, value_name = "GLOB", requires = "discovery")]
+    pub(crate) exclude: Vec<String>,
+    /// Preview what would be indexed (chosen path, drivers, symbol-level
+    /// languages, discovered repos) without spawning any indexer, running
+    /// Bazel, or writing the codegraph. Composes with all other flags.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Re-index only the parts of this repo's existing index whose files
+    /// changed since they were indexed: each `index_state` row (whole repo
+    /// or sub-project) is checked with `git diff --quiet <commit> --
+    /// <subtree>` and re-run if it differs. A repo with no recorded index
+    /// is left alone, so an explicit `engraph index` must come first. The
+    /// SessionStart hook runs this in the background.
+    #[arg(long, conflicts_with_all = ["scip", "scip_manifest", "lang", "project", "workspace", "recursive"])]
+    pub(crate) if_changed: bool,
+    /// Index the **base graph** from this checkout and make it the base
+    /// checkout: the graph every worktree of the repo reads. Without it,
+    /// an index run in a checkout that is not the base writes that
+    /// checkout's overlay instead. Use it to move the base to another
+    /// checkout, and in a bare-repo layout, where no checkout is the main
+    /// worktree.
+    #[arg(long, conflicts_with_all = ["overlay", "if_changed"])]
+    pub(crate) full: bool,
+    /// Index this checkout's **overlay**: the files that differ from the
+    /// base commit, and only those. The indexers run over the crates,
+    /// packages or modules holding those files, and the rows land under
+    /// this checkout, so the graph every other worktree reads is
+    /// unchanged. A checkout that matches the base clears its overlay.
+    #[arg(long, conflicts_with_all = ["scip", "scip_manifest", "lang", "project", "workspace", "recursive", "if_changed"])]
+    pub(crate) overlay: bool,
+    /// Mark this `--if-changed` run as started automatically (the
+    /// SessionStart hook passes it): its telemetry event is recorded with
+    /// filter `auto` instead of `if_changed`.
+    #[arg(long, requires = "if_changed")]
+    pub(crate) auto: bool,
 }
 
 #[derive(Subcommand)]

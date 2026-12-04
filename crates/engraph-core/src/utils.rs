@@ -2,12 +2,24 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The SHA-256 digest of `bytes`.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Lowercase hex of `bytes`.
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 /// The SHA-256 of `bytes` as 64 lowercase hex digits.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&sha256(bytes))
 }
 
 /// `git -C dir`, ready for the subcommand and its arguments.
@@ -81,4 +93,18 @@ pub fn current_toplevel(start: &Path) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(top))
+}
+
+/// Stable identity for the repo containing `start`, used as the `project`
+/// scope key: the main worktree of a git repo (shared by every linked
+/// worktree), else the canonicalized path.
+pub fn canonical_repo_key(start: &Path) -> String {
+    if let Some(root) = main_worktree(start) {
+        return root;
+    }
+    start
+        .canonicalize()
+        .unwrap_or_else(|_| start.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }

@@ -57,8 +57,8 @@ pub fn held_message(project: &str, path: &Path, info: &str) -> String {
 /// `<data dir>/locks`, beside the database.
 pub fn lock_dir() -> PathBuf {
     engraph_core::db::default_db_path()
-        .parent()
-        .map(Path::to_path_buf)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("locks")
 }

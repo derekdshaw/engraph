@@ -283,12 +283,7 @@ fn search_entities(conn: &PooledConn, q_lower: &str, limit: usize) -> Result<Vec
 }
 
 fn preview(content: &str, max_chars: usize) -> String {
-    let trimmed: String = content.chars().take(max_chars).collect();
-    if content.chars().count() > max_chars {
-        format!("{trimmed}…")
-    } else {
-        trimmed
-    }
+    engraph_core::text::truncate_chars(content, max_chars).into_owned()
 }
 
 /// Sanitize FTS5 query: drop characters that have special meaning in MATCH
