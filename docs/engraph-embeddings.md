@@ -10,15 +10,14 @@ untouched.
 Run these from the project root so the stored project key matches the session
 cwd. From a subdirectory, pass `--project <repo-root-abs-path>`.
 
-## Retrieval — `engraph subgraph` is the DEFAULT for code context, before Read or grep
+## Retrieval — `engraph subgraph` for code context
 When you want context on a code symbol — what it is, what calls it, what it
-calls, what lives beside it — run `engraph subgraph <symbol>` FIRST. It returns a
-2-hop neighborhood (callers, callees, siblings) in one call. Do **not** open the
-file with Read, or grep the symbol, just to see what surrounds a definition —
-that is the slow path. The pre-grep hook already denies grep/rg on indexed
-symbols; **Read has no such guard, so reaching for subgraph before Read is on
-you.** Fall back to Read/grep only when subgraph comes up empty, the target isn't
-a symbol, or you need exact text / line content.
+calls, what lives beside it — start with `engraph subgraph <symbol>`. It returns
+a 2-hop neighborhood (callers, callees, siblings) in one call, which is cheaper
+than grepping the symbol and reading each hit. Use Read when you need a file's
+text itself, and rg for raw text, when subgraph comes up empty, or when the
+target isn't a symbol. The pre-grep hook redirects grep/rg on indexed symbols to
+subgraph.
 
 - **Code symbol + its callers/callees/siblings** → `engraph subgraph <symbol>` (the first move for code context; build the graph once with `engraph index .`)
 - **Prior context / decisions / conversation history** → `engraph recall "<topic>" --project "$(pwd)"`
