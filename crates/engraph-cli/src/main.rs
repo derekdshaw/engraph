@@ -23,8 +23,8 @@ mod redirect;
 mod rewrite;
 use cli::{BudgetCmd, Cli, Cmd, GainFormat, HookCmd};
 use hooks::{
-    run_post_read_hook, run_pre_bash_hook, run_pre_grep_hook, run_record_read,
-    run_session_end_hook, run_session_start_hook,
+    run_post_bash_hook, run_post_read_hook, run_pre_bash_hook, run_pre_grep_hook, run_record_bash,
+    run_record_read, run_session_end_hook, run_session_start_hook,
 };
 use output::print_hits;
 
@@ -59,16 +59,31 @@ async fn main() -> Result<()> {
     let otel_guard = engraph_core::otel::init_from_env();
 
     let cli = Cli::parse();
-    // Before the database opens: the post-read hook's write to this child's
-    // stdin waits until the child reads it.
-    if let Cmd::Hook {
-        cmd: HookCmd::RecordRead,
-    } = cli.cmd
-    {
-        if let Err(e) = run_record_read() {
-            tracing::warn!(?e, "record-read failed; read not recorded");
+    // Before the database opens: the post-read and post-bash hooks' writes to
+    // a recorder child's stdin wait until the child reads it, and post-bash
+    // itself never touches the database.
+    if let Cmd::Hook { cmd } = &cli.cmd {
+        match cmd {
+            HookCmd::RecordRead => {
+                if let Err(e) = run_record_read() {
+                    tracing::warn!(?e, "record-read failed; read not recorded");
+                }
+                return Ok(());
+            }
+            HookCmd::PostBash => {
+                if let Err(e) = run_post_bash_hook() {
+                    tracing::warn!(?e, "post-bash hook failed; output not recorded");
+                }
+                return Ok(());
+            }
+            HookCmd::RecordBash => {
+                if let Err(e) = run_record_bash() {
+                    tracing::warn!(?e, "record-bash failed; output not recorded");
+                }
+                return Ok(());
+            }
+            _ => {}
         }
-        return Ok(());
     }
     let pool = db::open_default_pool()?;
     let conn = pool.get()?;
@@ -189,7 +204,9 @@ async fn main() -> Result<()> {
                     tracing::warn!(?e, "post-read hook failed; emitting empty");
                 }
             }
-            HookCmd::RecordRead => unreachable!("handled before the database opens"),
+            HookCmd::RecordRead | HookCmd::PostBash | HookCmd::RecordBash => {
+                unreachable!("handled before the database opens")
+            }
             HookCmd::SessionStart { client } => {
                 if let Err(e) = run_session_start_hook(&conn, client) {
                     tracing::warn!(?e, "session-start hook failed; emitting empty");

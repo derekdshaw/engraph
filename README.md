@@ -190,7 +190,7 @@ cd engraph-<version>-x86_64-pc-windows-msvc
 .\install.ps1
 ```
 
-The install script places the binary under a per-user prefix, merges the `SessionStart`, `PreToolUse(Bash, Grep)`, `PostToolUse(Read)`, and `SessionEnd` hooks into `~/.claude/settings.json`, and merges Codex `SessionStart`/`Stop` hooks into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It also installs the memory-capture guidance (`docs/engraph.md` → `~/.claude/engraph.md`, imported via `@engraph.md` in your `CLAUDE.md`), offers to install the [`engraph-refresh` skill](#claude-code-skill-engraph-refresh), and offers to run the SCIP-indexer installer. Re-running replaces existing entries in-place rather than duplicating them.
+The install script places the binary under a per-user prefix, merges the `SessionStart`, `PreToolUse(Bash, Grep)`, `PostToolUse(Read, Bash)`, and `SessionEnd` hooks into `~/.claude/settings.json`, and merges Codex `SessionStart`/`Stop` hooks into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It also installs the memory-capture guidance (`docs/engraph.md` → `~/.claude/engraph.md`, imported via `@engraph.md` in your `CLAUDE.md`), offers to install the [`engraph-refresh` skill](#claude-code-skill-engraph-refresh), and offers to run the SCIP-indexer installer. Re-running replaces existing entries in-place rather than duplicating them.
 
 If you build with `--features embeddings`, swap the memory-guidance import to the embeddings variant — `docs/engraph-embeddings.md`, a superset of `docs/engraph.md` that adds a *Semantic recall* section steering Claude to prefer `engraph recall --hybrid` for conversation memory. Copy it to `~/.claude/engraph-embeddings.md` and import `@engraph-embeddings.md` (instead of `@engraph.md`) in your `CLAUDE.md`. Use exactly one of the two.
 
@@ -227,7 +227,8 @@ Add to `~/.claude/settings.json`:
       { "matcher": "Grep", "hooks": [{ "type": "command", "command": "engraph hook pre-grep" }] }
     ],
     "PostToolUse": [
-      { "matcher": "Read", "hooks": [{ "type": "command", "command": "engraph hook post-read" }] }
+      { "matcher": "Read", "hooks": [{ "type": "command", "command": "engraph hook post-read" }] },
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "engraph hook post-bash" }] }
     ],
     "SessionEnd": [
       { "matcher": "", "hooks": [{ "type": "command", "command": "engraph hook session-end" }] }
@@ -254,7 +255,7 @@ The PreToolUse hook uses Claude Code's `hookSpecificOutput.updatedInput` to sile
 
 Claude Code substitutes the rewritten command before running it. The rewrite is invisible to Claude's reasoning loop — Claude sees the wrapped command in the transcript with compressed output. PostToolUse hooks cannot replace tool results (only append), so this PreToolUse-rewrite pattern is the only path to transparent compression inside Claude Code.
 
-Display-sink pipelines (`git log | head`, `git diff | less`) are rewritten by wrapping the producer and keeping the pipe intact, so the window command still sees compressed output. Env-prefixed forms (`FOO=bar git log`) are peeled and re-emitted ahead of `engraph run`. Other compound commands (`cd /tmp && git log`, `;`-sequences, and byte-consuming pipes like `git log | grep x`) pass through unmodified. Quoted args with spaces or shell metacharacters are preserved correctly through `shell-words` quoting.
+Display-sink pipelines (`git log | head`, `git diff | less`) are rewritten by wrapping the producer and keeping the pipe intact, so the window command still sees compressed output. Env-prefixed forms (`FOO=bar git log`) are peeled and re-emitted ahead of `engraph run`. A command list (`cd /tmp && git log`, `a; b`, one command per line) is rewritten command by command: each command that has a filter is wrapped in place, and the rest of the list, its operators included, stays as written. `engraph run` exits with the wrapped command's code, so `&&` and `||` branch the same way. A command with a redirect or a byte-consuming pipe (`git log | grep x`) is left unwrapped, and a list with a group, subshell, loop, conditional, background job, or command substitution passes through unmodified. Quoted args with spaces or shell metacharacters are preserved correctly through `shell-words` quoting.
 
 ### How `pre-grep` redirects symbol lookups
 
@@ -281,6 +282,12 @@ When Claude wants the raw grep anyway (e.g. to search for a literal occurrence i
 ### How `post-read` enriches Read results
 
 PostToolUse(Read) appends a brief listing of indexed symbols in the just-read file as `hookSpecificOutput.additionalContext` — name, line range, and signature for up to 30 entities (local variables and parameters are left out; local functions stay). Often answers "what's in this file" without a follow-up grep or subgraph call. Silent passthrough for files that aren't in the graph; the augment never displaces or rewrites the actual Read output.
+
+### How `post-bash` measures coverage
+
+PostToolUse(Bash) records the token size of every Bash call's output, wrapped by `engraph run` or not, as a `hook` / `bash_output` row in `engraph gain`. Next to the `wrapped_cmd` rows it shows how much of the Bash output engraph's filters see. A detached child counts the tokens, so the hook returns at once, and it adds nothing to the conversation. It is not a saving, so gain's totals do not change.
+
+The pre-bash hook also counts Python heredoc scripts that read a file and write it back (`hook` / `python_edit`), edits the Edit tool would make. They run unchanged.
 
 ## Wire into Codex
 
