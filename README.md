@@ -252,7 +252,7 @@ The PreToolUse hook uses Claude Code's `hookSpecificOutput.updatedInput` to sile
 }
 ```
 
-Claude Code substitutes the rewritten command before running it. The rewrite is invisible to Claude's reasoning loop — Claude sees the wrapped command in the transcript with compressed output. PostToolUse hooks cannot replace tool results (only append), so this PreToolUse-rewrite pattern is the only path to transparent compression inside Claude Code.
+Claude Code substitutes the rewritten command before running it. The rewrite is invisible to Claude's reasoning loop: the transcript keeps the command Claude wrote, and its result is the compressed output. PostToolUse hooks cannot replace tool results (only append), so this PreToolUse-rewrite pattern is the only path to transparent compression inside Claude Code.
 
 Display-sink pipelines (`git log | head`, `git diff | less`) are rewritten by wrapping the producer and keeping the pipe intact, so the window command still sees compressed output. Env-prefixed forms (`FOO=bar git log`) are peeled and re-emitted ahead of `engraph run`. Other compound commands (`cd /tmp && git log`, `;`-sequences, and byte-consuming pipes like `git log | grep x`) pass through unmodified. Quoted args with spaces or shell metacharacters are preserved correctly through `shell-words` quoting.
 
