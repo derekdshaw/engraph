@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::cli::HookClient;
 use crate::redirect::{emit_subgraph_deny, try_subgraph_redirect, try_subgraph_redirect_for_bash};
-use crate::rewrite::{RewriteOutcome, try_auto_rewrite};
+use crate::rewrite::{RewriteOutcome, is_python_heredoc_edit, try_auto_rewrite};
 
 /// Hard cap for the session-start brief, in bytes. Clients inject this into
 /// context at session start; keep it small.
@@ -495,16 +495,20 @@ pub(crate) fn run_pre_bash_hook(conn: &db::PooledConn) -> Result<()> {
     // `grep <symbol>` on an indexed bareword (1-8 matches) gets a deny+suggest
     // pointing at `engraph subgraph <symbol>`. That's an order of magnitude
     // smaller than even the compressed grep output, and gives structured edges.
+    let session_id = hook_session_id(&v);
     if let Some(reason) = try_subgraph_redirect_for_bash(&command, conn, hook_cwd(&v).as_deref()) {
-        emit_subgraph_deny(conn, &reason, "grep_redirect");
+        emit_subgraph_deny(conn, session_id.as_deref(), &reason, "grep_redirect");
         return Ok(());
     }
 
-    let session_id = std::env::var("CLAUDE_SESSION_ID").ok();
+    if is_python_heredoc_edit(&command) {
+        record_hook_event(conn, session_id.as_deref(), "python_edit", None);
+    }
+
     match try_auto_rewrite(&command) {
         RewriteOutcome::Rewrite {
             new_command,
-            filter_id,
+            filter_ids,
         } => {
             let decision = serde_json::json!({
                 "hookSpecificOutput": {
@@ -514,23 +518,35 @@ pub(crate) fn run_pre_bash_hook(conn: &db::PooledConn) -> Result<()> {
                 }
             });
             println!("{decision}");
-            telemetry::record_event(
-                conn,
-                EventInput {
-                    session_id: session_id.as_deref(),
-                    kind: EventKind::Hook,
-                    feature: "cmd_rewrite",
-                    filter_id: Some(filter_id),
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    latency_ms: 0,
-                },
-            )
-            .ok();
+            for filter_id in filter_ids {
+                record_hook_event(conn, session_id.as_deref(), "cmd_rewrite", Some(filter_id));
+            }
         }
         RewriteOutcome::Passthrough => {}
     }
     Ok(())
+}
+
+/// A zero-token `hook` event: a count, best effort.
+fn record_hook_event(
+    conn: &db::PooledConn,
+    session_id: Option<&str>,
+    feature: &'static str,
+    filter_id: Option<&'static str>,
+) {
+    telemetry::record_event(
+        conn,
+        EventInput {
+            session_id,
+            kind: EventKind::Hook,
+            feature,
+            filter_id,
+            input_tokens: 0,
+            output_tokens: 0,
+            latency_ms: 0,
+        },
+    )
+    .ok();
 }
 
 /// The session's working directory from a PreToolUse payload, else this
@@ -572,7 +588,12 @@ pub(crate) fn run_pre_grep_hook(conn: &db::PooledConn) -> Result<()> {
         .trim()
         .to_string();
     if let Some(reason) = try_subgraph_redirect(&pattern, conn, hook_cwd(&v).as_deref()) {
-        emit_subgraph_deny(conn, &reason, "grep_redirect");
+        emit_subgraph_deny(
+            conn,
+            hook_session_id(&v).as_deref(),
+            &reason,
+            "grep_redirect",
+        );
     }
     Ok(())
 }
@@ -702,19 +723,23 @@ fn read_record<'a>(
     }
 }
 
-/// Start `engraph hook record-read` detached, give it `record` on stdin, and
+fn spawn_record_read(record: &ReadRecord<'_>) {
+    spawn_recorder("record-read", record);
+}
+
+/// Start `engraph hook <subcommand>` detached, give it `record` on stdin, and
 /// return without waiting. stdout/stderr are null so no inherited pipe keeps
 /// the hook "running". Failures are logged and ignored: telemetry is
 /// best-effort.
-fn spawn_record_read(record: &ReadRecord<'_>) {
+fn spawn_recorder(subcommand: &str, record: &impl serde::Serialize) {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let Ok(exe) = std::env::current_exe() else {
-        tracing::warn!("record-read: can't locate the engraph binary");
+        tracing::warn!("{subcommand}: can't locate the engraph binary");
         return;
     };
     let mut cmd = Command::new(exe);
-    cmd.args(["hook", "record-read"])
+    cmd.args(["hook", subcommand])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -730,11 +755,89 @@ fn spawn_record_read(record: &ReadRecord<'_>) {
                     .map_err(std::io::Error::from)
                     .and_then(|bytes| stdin.write_all(&bytes))
             {
-                tracing::warn!(error = %e, "record-read: write failed");
+                tracing::warn!(error = %e, "{subcommand}: write failed");
             }
         }
-        Err(e) => tracing::warn!(error = %e, "record-read: spawn failed"),
+        Err(e) => tracing::warn!(error = %e, "{subcommand}: spawn failed"),
     }
+}
+
+/// What `record-bash` needs of one Bash call: its session and the output
+/// text Claude received.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BashRecord<'a> {
+    #[serde(borrow)]
+    session_id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    texts: Vec<Cow<'a, str>>,
+}
+
+/// The output of a Bash call from a PostToolUse payload: `stdout` and
+/// `stderr` of an object `tool_response`, or the whole of a string one.
+/// `None` when the payload has no `tool_response` (nothing to count).
+fn bash_output_texts(v: &serde_json::Value) -> Option<Vec<&str>> {
+    match v.get("tool_response")? {
+        serde_json::Value::String(s) => Some(vec![s.as_str()]),
+        serde_json::Value::Object(o) => Some(
+            ["stdout", "stderr"]
+                .iter()
+                .filter_map(|k| o.get(*k).and_then(|s| s.as_str()))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// PostToolUse(Bash) hook: record the size of every Bash call's output,
+/// wrapped by `engraph run` or not, as a `hook` / `bash_output` event. Next to
+/// the `wrapped_cmd` rows, it shows how much of the Bash output engraph's
+/// filters see. Counting waits for the tokenizer, so a detached
+/// `record-bash` child does it and the hook returns at once. Emits nothing.
+pub(crate) fn run_post_bash_hook() -> Result<()> {
+    use std::io::Read;
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf)?;
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&buf) else {
+        return Ok(());
+    };
+    let Some(texts) = bash_output_texts(&v) else {
+        return Ok(());
+    };
+    spawn_recorder(
+        "record-bash",
+        &BashRecord {
+            session_id: hook_session_id(&v).map(Cow::Owned),
+            texts: texts.into_iter().map(Cow::Borrowed).collect(),
+        },
+    );
+    Ok(())
+}
+
+/// `engraph hook record-bash`: the telemetry of one `post-bash`, from the
+/// record that `run_post_bash_hook` writes. Opens the database only after
+/// stdin is drained, since the hook's write waits for that.
+pub(crate) fn run_record_bash() -> Result<()> {
+    use std::io::Read;
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf)?;
+    let r: BashRecord = serde_json::from_str(&buf)?;
+    let start = Instant::now();
+    let output_tokens: u32 = r.texts.iter().map(|t| tokens::count(t)).sum();
+    let pool = db::open_default_pool()?;
+    let conn = pool.get()?;
+    telemetry::record_event(
+        &conn,
+        EventInput {
+            session_id: r.session_id.as_deref(),
+            kind: EventKind::Hook,
+            feature: "bash_output",
+            filter_id: None,
+            input_tokens: output_tokens as i64,
+            output_tokens: 0,
+            latency_ms: start.elapsed().as_millis() as i64,
+        },
+    )?;
+    Ok(())
 }
 
 /// `engraph hook record-read`: the telemetry of one `post-read`, from the

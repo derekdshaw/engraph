@@ -337,6 +337,15 @@ pub(crate) enum HookCmd {
     /// type, range, text, and augment, as JSON, from stdin.
     #[command(hide = true)]
     RecordRead,
+    /// PostToolUse(Bash) telemetry: record the token size of each Bash call's
+    /// output, wrapped or not, so `engraph gain` shows how much Bash output
+    /// the filters see. Emits nothing.
+    PostBash,
+    /// Internal: the telemetry of one `post-bash`, in a detached child so the
+    /// hook does not wait for the tokenizer. Reads the call's session and
+    /// output text, as JSON, from stdin.
+    #[command(hide = true)]
+    RecordBash,
     /// SessionStart hook: emit a terse brief of prior context for the current
     /// project in the output shape expected by the target client.
     SessionStart {

@@ -160,6 +160,10 @@ hooks_config = {
             "matcher": "Read",
             "hooks": [{"type": "command", "command": f"{engraph} hook post-read"}],
         },
+        {
+            "matcher": "Bash",
+            "hooks": [{"type": "command", "command": f"{engraph} hook post-bash"}],
+        },
     ],
     "SessionEnd": [{
         "matcher": "",

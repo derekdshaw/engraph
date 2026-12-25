@@ -146,6 +146,10 @@ $hooksConfig = @{
             matcher = "Read"
             hooks   = @(@{ type = "command"; command = "$EngraphPath hook post-read" })
         }
+        @{
+            matcher = "Bash"
+            hooks   = @(@{ type = "command"; command = "$EngraphPath hook post-bash" })
+        }
     )
     "SessionEnd" = @(
         @{
