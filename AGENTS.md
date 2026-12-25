@@ -13,22 +13,21 @@ here affect the live session you're in.
 ## Use engraph for search before broad grep/read
 
 When you need context on a code symbol — what it is, what calls it, what it
-calls, what lives beside it — **`engraph subgraph <symbol>` is the default, not
-grep/read.** It returns a 2-hop neighborhood in one call; grepping a symbol then
-reading each hit is the slow path. Reach for it whenever you catch yourself about
-to grep for a function/type/method name or open a file just to see what's around
-a definition.
+calls, what lives beside it — start with `engraph subgraph <symbol>`. It returns
+a 2-hop neighborhood in one call, which is cheaper than grepping the symbol and
+reading each hit. It fits whenever you're about to grep for a function/type/method
+name or open a file just to see what's around a definition.
 
-- **Code symbol + its callers/callees/siblings** → `engraph subgraph <symbol>` (the first move for code context)
+- **Code symbol + its callers/callees/siblings** → `engraph subgraph <symbol>`
 - **Prior context / decisions / conversation history** → `engraph recall "<topic>" --project "$(pwd)"`
-- Fall back to grep/read only when subgraph comes up empty, the target isn't a
-  symbol, or you need exact text/line content.
+- **A file's text, raw-text search, non-symbols, or an empty subgraph** → Read
+  (with offset/limit for a range) or `rg`.
 
-Under Claude Code the pre-grep / pre-bash hooks enforce this (Codex has no
-tool-use hooks wired, so there it's on you): a `grep`/`rg` for an indexed symbol
-(including `fn x`, `x(`, `Foo::bar` shapes) is denied and redirected to
-`engraph subgraph`. Add a regex metachar (`x\b`) to bypass when you truly need
-raw text. Keep the graph fresh with `engraph index .`.
+Under Claude Code the pre-grep / pre-bash hooks redirect a `grep`/`rg` for an
+indexed symbol (including `fn x`, `x(`, `Foo::bar` shapes) to `engraph subgraph`.
+Codex has no tool-use hooks wired, so there this section is the only steer. Add a
+regex metachar (`x\b`) to get raw text for a symbol. Keep the graph fresh with
+`engraph index .`.
 
 ## Crate map
 
@@ -44,7 +43,8 @@ raw text. Keep the graph fresh with `engraph index .`.
 ## Conventions
 
 - `engraph-cli` and `engraph-ingest` are **multi-module** crates — add new code
-  to the right module; do not re-monolith `main.rs` / `lib.rs`.
+  to the module it belongs in (see the crate map), keeping `main.rs` / `lib.rs`
+  as entry points.
 - `anyhow` in the binary, `thiserror` in libraries. Borrow over `clone`.
 - Match existing module style: flat `.rs` files, subdirectory only for a real
   family (e.g. `filters/`).
