@@ -284,6 +284,20 @@ if ($EngraphMdSrc) {
     else {
         Write-Info "@engraph.md already imported in $ClaudeMd"
     }
+
+    # Refresh the embeddings variant only where it is in use: a lean build has
+    # no `recall --hybrid`. Both files ship in the same directory.
+    $EmbeddingsMd = Join-Path $ClaudeDir "engraph-embeddings.md"
+    $EmbeddingsMdSrc = Join-Path (Split-Path -Parent $EngraphMdSrc) "engraph-embeddings.md"
+    if ((Test-Path $EmbeddingsMd) -or $MemoryImport -eq "@engraph-embeddings.md") {
+        if (Test-Path $EmbeddingsMdSrc) {
+            Copy-Item $EmbeddingsMdSrc $EmbeddingsMd -Force
+            Write-Ok "Wrote $EmbeddingsMd (from $EmbeddingsMdSrc)"
+        }
+        else {
+            Write-Warn "Could not find $EmbeddingsMdSrc; $EmbeddingsMd not refreshed"
+        }
+    }
 }
 else {
     Write-Warn "Could not find docs/engraph.md next to the installer; skipping memory guidance"

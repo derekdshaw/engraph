@@ -275,6 +275,19 @@ if [ -n "$ENGRAPH_MD_SRC" ]; then
     else
         info "@engraph.md already imported in $CLAUDE_MD"
     fi
+
+    # Refresh the embeddings variant only where it is in use: a lean build has
+    # no `recall --hybrid`. Both files ship in the same directory.
+    EMBEDDINGS_MD="$CLAUDE_DIR/engraph-embeddings.md"
+    EMBEDDINGS_MD_SRC="$(dirname "$ENGRAPH_MD_SRC")/engraph-embeddings.md"
+    if [ -f "$EMBEDDINGS_MD" ] || [ "$MEMORY_IMPORT" = "@engraph-embeddings.md" ]; then
+        if [ -f "$EMBEDDINGS_MD_SRC" ]; then
+            cp "$EMBEDDINGS_MD_SRC" "$EMBEDDINGS_MD"
+            ok "Wrote $EMBEDDINGS_MD (from $EMBEDDINGS_MD_SRC)"
+        else
+            warn "Could not find $EMBEDDINGS_MD_SRC; $EMBEDDINGS_MD not refreshed"
+        fi
+    fi
 else
     warn "Could not find docs/engraph.md next to the installer; skipping memory guidance"
 fi

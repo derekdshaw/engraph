@@ -45,7 +45,7 @@ Last update: 2026-12-27, main at `1d9ecb8`
 - The pre-bash hook joined the lines of a multi-line command into one command: `git status` and `git log -n 5` on two lines ran as `git status git log -n 5`.
 - The pre-bash hook dropped a comment from a command that it rewrote, so text after the comment ran: `git log -n 5 # head | less` piped into `less`.
 - The `cmd_rewrite` and `grep_redirect` events had no session, because the hooks read `CLAUDE_SESSION_ID`, which Claude Code does not set for hooks. They now read the session from the hook input.
-- The install scripts added the `@engraph.md` import to a `CLAUDE.md` that imports `@engraph-embeddings.md`, so both guidance files loaded. They now keep the embeddings import.
+- The install scripts added the `@engraph.md` import to a `CLAUDE.md` that imports `@engraph-embeddings.md`, so both guidance files loaded. They now keep the embeddings import, and they refresh `~/.claude/engraph-embeddings.md` when it is installed or imported. Before, that file stayed at the version that you copied. The release archives now contain it.
 - The install commands in `AGENTS.md` built engraph without the `embeddings` feature, so an update removed `engraph recall --hybrid`.
 - Two hooks that ran at the same time could make the same project scope two times, and scoped recall then showed a result more than one time. Schema v22 merges the duplicates and permits one active scope for each project.
 - If the write of the index state failed, the project looked as if it was never indexed. The old state now stays.
