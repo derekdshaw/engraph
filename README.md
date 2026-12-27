@@ -192,7 +192,7 @@ cd engraph-<version>-x86_64-pc-windows-msvc
 
 The install script places the binary under a per-user prefix, merges the `SessionStart`, `PreToolUse(Bash, Grep)`, `PostToolUse(Read, Bash)`, and `SessionEnd` hooks into `~/.claude/settings.json`, and merges Codex `SessionStart`/`Stop` hooks into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It also installs the memory-capture guidance (`docs/engraph.md` → `~/.claude/engraph.md`, imported via `@engraph.md` in your `CLAUDE.md`), offers to install the [`engraph-refresh` skill](#claude-code-skill-engraph-refresh), and offers to run the SCIP-indexer installer. Re-running replaces existing entries in-place rather than duplicating them.
 
-If you build with `--features embeddings`, swap the memory-guidance import to the embeddings variant — `docs/engraph-embeddings.md`, a superset of `docs/engraph.md` that adds a *Semantic recall* section steering Claude to prefer `engraph recall --hybrid` for conversation memory. Copy it to `~/.claude/engraph-embeddings.md` and import `@engraph-embeddings.md` (instead of `@engraph.md`) in your `CLAUDE.md`. Use exactly one of the two.
+If you build with `--features embeddings`, swap the memory-guidance import to the embeddings variant — `docs/engraph-embeddings.md`, a superset of `docs/engraph.md` that adds a *Semantic recall* section steering Claude to prefer `engraph recall --hybrid` for conversation memory. Copy it to `~/.claude/engraph-embeddings.md` and import `@engraph-embeddings.md` (instead of `@engraph.md`) in your `CLAUDE.md`. Use exactly one of the two. When you run the install script again, it keeps that import and refreshes the file.
 
 ### From source
 

@@ -253,6 +253,7 @@ Write-Ok "Updated $CodexHooksFile"
 Write-Info "Installing memory-capture guidance"
 
 $EngraphMd = Join-Path $ClaudeDir "engraph.md"
+$MemoryImport = "@engraph.md"
 
 # Copy the shipped guidance file rather than emitting it inline, so
 # docs/engraph.md stays the single source of truth. Resolve it like the binary:
@@ -272,13 +273,34 @@ if ($EngraphMdSrc) {
     Write-Ok "Wrote $EngraphMd (from $EngraphMdSrc)"
 
     $ClaudeMd = Join-Path $ClaudeDir "CLAUDE.md"
-    if (-not (Test-Path $ClaudeMd) -or
+    # The embeddings variant is a superset of engraph.md: importing both would
+    # load the shared guidance twice.
+    if ((Test-Path $ClaudeMd) -and
+        (Select-String -Path $ClaudeMd -Pattern '@engraph-embeddings.md' -SimpleMatch -Quiet)) {
+        $MemoryImport = "@engraph-embeddings.md"
+        Write-Info "$MemoryImport already imported in $ClaudeMd"
+    }
+    elseif (-not (Test-Path $ClaudeMd) -or
         -not (Select-String -Path $ClaudeMd -Pattern '@engraph.md' -SimpleMatch -Quiet)) {
         Add-Content -Path $ClaudeMd -Value "`n@engraph.md"
         Write-Ok "Imported @engraph.md in $ClaudeMd"
     }
     else {
         Write-Info "@engraph.md already imported in $ClaudeMd"
+    }
+
+    # Refresh the embeddings variant only where it is in use: a lean build has
+    # no `recall --hybrid`. Both files ship in the same directory.
+    $EmbeddingsMd = Join-Path $ClaudeDir "engraph-embeddings.md"
+    $EmbeddingsMdSrc = Join-Path (Split-Path -Parent $EngraphMdSrc) "engraph-embeddings.md"
+    if ((Test-Path $EmbeddingsMd) -or $MemoryImport -eq "@engraph-embeddings.md") {
+        if (Test-Path $EmbeddingsMdSrc) {
+            Copy-Item $EmbeddingsMdSrc $EmbeddingsMd -Force
+            Write-Ok "Wrote $EmbeddingsMd (from $EmbeddingsMdSrc)"
+        }
+        else {
+            Write-Warn "Could not find $EmbeddingsMdSrc; $EmbeddingsMd not refreshed"
+        }
     }
 }
 else {
@@ -325,7 +347,7 @@ Write-Host ""
 Write-Host "Binary:    $Dest"
 Write-Host "Claude:    $SettingsFile"
 Write-Host "Codex:     $CodexHooksFile"
-Write-Host "Memory:    $EngraphMd (imported via @engraph.md)"
+Write-Host "Memory:    $(Join-Path $ClaudeDir $MemoryImport.TrimStart('@')) (imported via $MemoryImport)"
 Write-Host "Database:  `$env:ENGRAPH_DB_PATH (default: %LOCALAPPDATA%\engraph\engraph.db)"
 Write-Host ""
 Write-Host "Sanity check:"

@@ -55,8 +55,8 @@ regex metachar (`x\b`) to get raw text for a symbol. Keep the graph fresh with
 cargo build --workspace
 cargo test --workspace
 cargo fmt --all
-# ship the binary the hooks invoke:
-cargo build --release -p engraph-cli && install -m 755 target/release/engraph ~/.local/bin/engraph
+# ship the binary the hooks invoke (without `embeddings`, `recall --hybrid` stops working):
+cargo build --release -p engraph-cli --features embeddings && install -m 755 target/release/engraph ~/.local/bin/engraph
 ```
 
 `--features embeddings` gates the hybrid-recall / embedding code paths; build
@@ -72,5 +72,5 @@ Because the hooks invoke the installed release binary, `ENGRAPH_OTEL=1` is a
 from the live session, ship:
 
 ```
-cargo build --release -p engraph-cli --features otel && install -m 755 target/release/engraph ~/.local/bin/engraph
+cargo build --release -p engraph-cli --features embeddings,otel && install -m 755 target/release/engraph ~/.local/bin/engraph
 ```
