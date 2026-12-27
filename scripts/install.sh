@@ -247,6 +247,7 @@ ok "Updated $CODEX_HOOKS_FILE"
 info "Installing memory-capture guidance"
 
 ENGRAPH_MD="$CLAUDE_DIR/engraph.md"
+MEMORY_IMPORT="@engraph.md"
 
 # Copy the shipped guidance file rather than emitting it inline, so
 # docs/engraph.md stays the single source of truth. Resolve it like the binary:
@@ -263,7 +264,12 @@ if [ -n "$ENGRAPH_MD_SRC" ]; then
     ok "Wrote $ENGRAPH_MD (from $ENGRAPH_MD_SRC)"
 
     CLAUDE_MD="$CLAUDE_DIR/CLAUDE.md"
-    if [ ! -f "$CLAUDE_MD" ] || ! grep -q '@engraph.md' "$CLAUDE_MD"; then
+    # The embeddings variant is a superset of engraph.md: importing both would
+    # load the shared guidance twice.
+    if [ -f "$CLAUDE_MD" ] && grep -q '@engraph-embeddings\.md' "$CLAUDE_MD"; then
+        MEMORY_IMPORT="@engraph-embeddings.md"
+        info "$MEMORY_IMPORT already imported in $CLAUDE_MD"
+    elif [ ! -f "$CLAUDE_MD" ] || ! grep -q '@engraph.md' "$CLAUDE_MD"; then
         printf '\n@engraph.md\n' >> "$CLAUDE_MD"
         ok "Imported @engraph.md in $CLAUDE_MD"
     else
@@ -310,7 +316,7 @@ echo ""
 echo "Binary:    $ENGRAPH"
 echo "Claude:    $SETTINGS_FILE"
 echo "Codex:     $CODEX_HOOKS_FILE"
-echo "Memory:    $ENGRAPH_MD (imported via @engraph.md)"
+echo "Memory:    $CLAUDE_DIR/${MEMORY_IMPORT#@} (imported via $MEMORY_IMPORT)"
 echo "Database:  \$ENGRAPH_DB_PATH (default: ~/.local/share/engraph/engraph.db)"
 echo ""
 echo "Sanity check:"
