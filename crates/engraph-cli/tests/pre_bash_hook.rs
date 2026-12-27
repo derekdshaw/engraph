@@ -1,7 +1,8 @@
 //! Integration tests for `engraph hook pre-bash` (v2 auto-rewrite):
 //! - rewrite-eligible commands → allow + updatedInput
 //! - display-sink pipelines (`cmd | head`) → wrap producer, keep the pipe
-//! - other compound commands → passthrough (empty stdout)
+//! - lists (`cd x && cmd`, `a; b`, one per line) → wrap each wrappable command
+//! - groups, subshells, compound commands → passthrough (empty stdout)
 //! - unknown commands → passthrough (empty stdout)
 //! - already-wrapped → passthrough (recursion guard)
 //! - quoted args preserved through the rewrite
@@ -9,6 +10,8 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 use tempfile::tempdir;
+
+mod common;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_engraph")
@@ -142,13 +145,21 @@ fn quoted_expansion_chars_still_rewrite() {
     }
 }
 
+fn updated_command(out: &str) -> String {
+    let v = parse(out).expect("expected rewrite JSON");
+    v.pointer("/hookSpecificOutput/updatedInput/command")
+        .and_then(|s| s.as_str())
+        .expect("missing updatedInput.command")
+        .to_string()
+}
+
 #[test]
-fn non_pipeline_compound_is_passthrough() {
+fn cd_and_list_wraps_the_command_after_cd() {
     let (_t, db) = db_dir();
-    // `&&` isn't a pipe — we can't safely wrap it, so it passes through raw
-    // (previously this denied with a suggestion).
+    // `engraph run` exits with the wrapped command's code, so `&&` still
+    // branches the same way; the `cd` segment is kept as written.
     let out = run_hook(&db, "cd /tmp && git log -n 5");
-    assert_eq!(out.trim(), "", "expected passthrough, got: {out}");
+    assert_eq!(updated_command(&out), "cd /tmp && engraph run git log -n 5");
 }
 
 #[test]
@@ -203,12 +214,153 @@ fn multi_stage_display_sink_pipe_wraps_producer() {
 }
 
 #[test]
-fn logical_or_is_passthrough() {
+fn logical_or_wraps_both_sides() {
     let (_t, db) = db_dir();
-    // `||` is control flow, not a pipe — passthrough even though `cat` is
-    // wrappable.
     let out = run_hook(&db, "cat a.py || cat b.py");
-    assert_eq!(out.trim(), "", "expected passthrough, got: {out}");
+    assert_eq!(
+        updated_command(&out),
+        "engraph run cat a.py || engraph run cat b.py"
+    );
+}
+
+#[test]
+fn compound_feeding_a_consumer_is_passthrough() {
+    let (_t, db) = db_dir();
+    for cmd in [
+        "{ rg a; rg b; } | wc -l",
+        "for f in a b; do rg foo; done | wc -l",
+        "(cd /tmp && rg foo) | wc -l",
+    ] {
+        let out = run_hook(&db, cmd);
+        assert_eq!(
+            out.trim(),
+            "",
+            "expected passthrough for {cmd:?}, got: {out}"
+        );
+    }
+}
+
+/// Run `command` with `sh -c`, with this test's `engraph` first on `PATH`
+/// and `db` as its database: the exit code and stdout.
+fn sh(db: &std::path::Path, cwd: &std::path::Path, command: &str) -> (i32, String) {
+    let bin_dir = std::path::Path::new(bin()).parent().unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new("sh")
+        .args(["-c", command])
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("ENGRAPH_DB_PATH", db)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn rewritten_lists_branch_like_the_original() {
+    let (t, db) = db_dir();
+    let work = t.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("present.txt"), "x").unwrap();
+    for (cmd, marker) in [
+        ("ls present.txt && echo AND_RAN", "AND_RAN"),
+        ("ls missing.txt && echo AND_RAN", "AND_RAN"),
+        ("ls missing.txt || echo OR_RAN", "OR_RAN"),
+        ("ls present.txt || echo OR_RAN", "OR_RAN"),
+        ("ls missing.txt; echo SEQ_RAN", "SEQ_RAN"),
+    ] {
+        let rewritten = updated_command(&run_hook(&db, cmd));
+        assert!(rewritten.contains("engraph run ls"), "{rewritten}");
+        let (want_code, want_out) = sh(&db, &work, cmd);
+        let (got_code, got_out) = sh(&db, &work, &rewritten);
+        assert_eq!(got_code, want_code, "exit code of {rewritten:?}");
+        assert_eq!(
+            got_out.contains(marker),
+            want_out.contains(marker),
+            "{marker} in {rewritten:?}: {got_out:?} vs {want_out:?}"
+        );
+    }
+}
+
+/// `(feature, filter_id, session_id)` of the `hook` events, in order.
+fn hook_events(db: &std::path::Path) -> Vec<(String, Option<String>, Option<String>)> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT feature, filter_id, session_id FROM events WHERE kind = 'hook' ORDER BY seq",
+        )
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// The hook with a payload that carries `session_id`, as Claude Code sends.
+fn run_hook_in_session(db: &std::path::Path, session: &str, command: &str) -> String {
+    let payload = serde_json::json!({
+        "session_id": session,
+        "tool_name": "Bash",
+        "tool_input": { "command": command }
+    })
+    .to_string();
+    let cwd = std::env::current_dir().unwrap();
+    let out = common::engraph_stdin(db, &cwd, &["hook", "pre-bash"], &payload);
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn each_wrapped_command_records_a_rewrite_in_the_payload_session() {
+    let (_t, db) = db_dir();
+    run_hook_in_session(&db, "s1", "git status; git log -n 5");
+    let s1 = Some("s1".to_string());
+    assert_eq!(
+        hook_events(&db),
+        vec![
+            ("cmd_rewrite".into(), Some("git_status".into()), s1.clone()),
+            ("cmd_rewrite".into(), Some("git_log".into()), s1),
+        ]
+    );
+}
+
+#[test]
+fn passthrough_records_no_rewrite() {
+    let (_t, db) = db_dir();
+    run_hook_in_session(&db, "s1", "cd /tmp && echo hi");
+    assert_eq!(hook_events(&db), vec![]);
+}
+
+#[test]
+fn python_heredoc_edit_is_counted_and_not_blocked() {
+    let (_t, db) = db_dir();
+    let cmd = "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('a.rs')\n\
+               p.write_text(p.read_text().replace('a', 'b'))\nEOF";
+    let out = run_hook_in_session(&db, "s1", cmd);
+    assert_eq!(out.trim(), "", "a counted edit still runs untouched: {out}");
+    assert_eq!(
+        hook_events(&db),
+        vec![("python_edit".into(), None, Some("s1".into()))]
+    );
+}
+
+#[test]
+fn heredocs_that_are_not_python_edits_are_not_counted() {
+    let (_t, db) = db_dir();
+    for cmd in [
+        "cat > notes.md <<EOF\npython3: p.read_text() then p.write_text()\nEOF",
+        "python3 - <<EOF\nprint(open('a').read())\nEOF",
+    ] {
+        run_hook_in_session(&db, "s1", cmd);
+    }
+    assert_eq!(hook_events(&db), vec![]);
 }
 
 #[test]

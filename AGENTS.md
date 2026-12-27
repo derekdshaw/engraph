@@ -6,8 +6,8 @@ command output, and telemetry measuring the savings. Local-first: one SQLite fil
 `~/.local/share/engraph/engraph.db` (override `ENGRAPH_DB_PATH`). No daemon.
 
 This repo **dogfoods itself** — the `engraph` binary is wired into Claude Code
-hooks (`~/.claude/settings.json`: pre-bash, pre-grep, post-read, SessionStart,
-SessionEnd) and Codex hooks (`~/.codex/hooks.json`: SessionStart, Stop). Changes
+hooks (`~/.claude/settings.json`: pre-bash, pre-grep, post-read, post-bash,
+SessionStart, SessionEnd) and Codex hooks (`~/.codex/hooks.json`: SessionStart, Stop). Changes
 here affect the live session you're in.
 
 ## Use engraph for search before broad grep/read
@@ -38,7 +38,7 @@ regex metachar (`x\b`) to get raw text for a symbol. Keep the graph fresh with
 | `engraph-retrieve` | Recall: FTS5 (`lib`) + `hybrid` embeddings; project `scope`s |
 | `engraph-ingest` | JSONL transcript → SQLite. `ingest` (parse + incremental offset/rotation handling), `sweep` (compress existing rows), `digest` (per-session `session_digest` context item), `common` (sha256 + threshold) |
 | `engraph-codegraph` | SCIP indexing (`index`, `scip_loader`, `driver`, `bazel`, `bazel_symbols`, `gc`), `subgraph` neighborhoods, `relation_kind` |
-| `engraph-cli` | The `engraph` binary. `main` (dispatch), `cli` (clap defs), `rewrite` (bash-rewrite parser), `redirect` (grep→subgraph), `divergence` (index scope + commit per checkout, files changed since, absolute path → indexed location), `hooks` (5 lifecycle hooks + brief + catch-up ingest), `output` (tables/plans) |
+| `engraph-cli` | The `engraph` binary. `main` (dispatch), `cli` (clap defs), `rewrite` (bash-rewrite parser), `redirect` (grep→subgraph), `divergence` (index scope + commit per checkout, files changed since, absolute path → indexed location), `hooks` (6 lifecycle hooks + brief + catch-up ingest), `output` (tables/plans) |
 
 ## Conventions
 

@@ -260,7 +260,12 @@ pub(crate) fn try_subgraph_redirect_for_bash(
     try_subgraph_redirect(pattern, conn, cwd)
 }
 
-pub(crate) fn emit_subgraph_deny(conn: &db::PooledConn, reason: &str, feature: &'static str) {
+pub(crate) fn emit_subgraph_deny(
+    conn: &db::PooledConn,
+    session_id: Option<&str>,
+    reason: &str,
+    feature: &'static str,
+) {
     let decision = serde_json::json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -269,11 +274,10 @@ pub(crate) fn emit_subgraph_deny(conn: &db::PooledConn, reason: &str, feature: &
         }
     });
     println!("{decision}");
-    let session_id = std::env::var("CLAUDE_SESSION_ID").ok();
     telemetry::record_event(
         conn,
         EventInput {
-            session_id: session_id.as_deref(),
+            session_id,
             kind: EventKind::Hook,
             feature,
             filter_id: Some("subgraph-redirect"),
