@@ -2,7 +2,7 @@
 
 Changes since v0.3.0.
 
-Last update: 2026-11-25, main at `f9f7ac2`
+Last update: 2026-12-27, main at `1d9ecb8`
 
 ## Features
 
@@ -35,6 +35,7 @@ Last update: 2026-11-25, main at `f9f7ac2`
 - **Recall previews at the match.** A recall result shows the text around the match, not the start of the message.
 - **Codex support.** engraph ingests Codex rollout transcripts. `engraph hook session-start --client codex` gives the brief to Codex, and the install scripts set up the Codex `SessionStart` and `Stop` hooks.
 - **Savings by source.** `engraph gain` shows the saved tokens for each source: commands, code graph, and memory. The itemized table includes all savings, so its total agrees with the summary.
+- **Project key backfill.** engraph stores each session under the main worktree of its repo, so recall and the brief in one worktree find the sessions of the others. `engraph backfill-project-keys` rewrites the rows that older versions stored under another path.
 - **engraph-refresh skill.** This Claude Code skill updates the embeddings after a session, and it indexes the code again when you ask. The install scripts can install it.
 - **Repeated log lines collapse.** For tests, builds, lints, installs, and logs, `engraph run` keeps the first of the lines that differ only in their timestamp and adds a count. It also collapses 3 or more identical lines in a sequence. File reads, diffs, searches, and listings do not change.
 - **Launcher commands get their filter.** Commands that start with `uv run`, `npx`, `python -m`, or `pnpm exec` get the filter of the command that they start. `pnpm test` and `yarn test` use the `npm test` filter.
@@ -44,6 +45,14 @@ Last update: 2026-11-25, main at `f9f7ac2`
 - The pre-bash hook joined the lines of a multi-line command into one command: `git status` and `git log -n 5` on two lines ran as `git status git log -n 5`.
 - The pre-bash hook dropped a comment from a command that it rewrote, so text after the comment ran: `git log -n 5 # head | less` piped into `less`.
 - The `cmd_rewrite` and `grep_redirect` events had no session, because the hooks read `CLAUDE_SESSION_ID`, which Claude Code does not set for hooks. They now read the session from the hook input.
+- The install scripts added the `@engraph.md` import to a `CLAUDE.md` that imports `@engraph-embeddings.md`, so both guidance files loaded. They now keep the embeddings import.
+- The install commands in `AGENTS.md` built engraph without the `embeddings` feature, so an update removed `engraph recall --hybrid`.
+- Two hooks that ran at the same time could make the same project scope two times, and scoped recall then showed a result more than one time. Schema v22 merges the duplicates and permits one active scope for each project.
+- If the write of the index state failed, the project looked as if it was never indexed. The old state now stays.
+- Ingest could fail when another engraph process wrote to the database at the same time.
+- `engraph run` exited with 255 when a signal stopped the command. It now exits with 128 plus the signal number, as a shell does.
+- `engraph run` panicked when the reader of its output closed the pipe, for example `engraph run git log | head`.
+- engraph panicked when `HOME` was not set. It now shows an error.
 - A SCIP load failed with `FOREIGN KEY constraint failed` when a document did not list one of its definitions in its symbols, for example a definition with no `SymbolInformation`, or a Go package that a later document lists.
 - A symbol that several files define, such as a Go package, got the location of the last document that the indexer wrote, so it could differ between machines. It now gets the first defining file by path and the first definition in that file.
 - `--go-tags` replaced the `GOFLAGS` that you saved with `go env -w`. It now reads `go env GOFLAGS`.
