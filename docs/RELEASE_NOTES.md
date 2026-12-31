@@ -2,7 +2,7 @@
 
 Changes since v0.3.0.
 
-Last update: 2026-12-27, main at `1d9ecb8`
+Last update: 2026-12-31, main at `113f5f0`
 
 ## Features
 
@@ -42,6 +42,7 @@ Last update: 2026-12-27, main at `1d9ecb8`
 
 ## Bugs
 
+- `engraph subgraph schema::run_migrations` found nothing, because a free function or a type has no parent in its qualified name. When no longer part of the path matches, `engraph subgraph` now tries the last segment. The grep redirect does not, so a search for `self.config` stays a text search.
 - The pre-bash hook joined the lines of a multi-line command into one command: `git status` and `git log -n 5` on two lines ran as `git status git log -n 5`.
 - The pre-bash hook dropped a comment from a command that it rewrote, so text after the comment ran: `git log -n 5 # head | less` piped into `less`.
 - The `cmd_rewrite` and `grep_redirect` events had no session, because the hooks read `CLAUDE_SESSION_ID`, which Claude Code does not set for hooks. They now read the session from the hook input.
