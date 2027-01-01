@@ -2,8 +2,16 @@
 # Engraph installer for Windows.
 # Resolves the engraph.exe binary relative to this script's directory
 # (matches the release-archive layout), installs it under a per-user prefix,
-# and wires Claude Code hooks into settings.json plus Codex SessionStart/Stop
-# hooks into hooks.json.
+# and wires Claude Code hooks into settings.json, Codex SessionStart/Stop
+# hooks into hooks.json, and, when Pi is present, the Pi extension.
+#
+# Keep this file ASCII: Windows PowerShell 5.1 reads a script without a byte
+# order mark in the ANSI code page, where a UTF-8 dash can end a string.
+
+param(
+    [switch]$Pi,    # Install the Pi extension even if Pi is not detected
+    [switch]$NoPi   # Do not install it (an installed one is left alone)
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -12,11 +20,58 @@ $ClaudeDir    = "$env:USERPROFILE\.claude"
 $SettingsFile = "$ClaudeDir\settings.json"
 $CodexDir     = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { "$env:USERPROFILE\.codex" }
 $CodexHooksFile = "$CodexDir\hooks.json"
+$PiDir        = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR -replace '^~(?=$|[\\/])', $env:USERPROFILE.Replace('$', '$$') } else { "$env:USERPROFILE\.pi\agent" }
 
 function Write-Info($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)   { Write-Host " OK $msg" -ForegroundColor Green }
 function Write-Warn($msg) { Write-Host "WARN $msg" -ForegroundColor Yellow }
 function Write-Err($msg)  { Write-Host "ERR $msg" -ForegroundColor Red; exit 1 }
+
+if ($Pi -and $NoPi) { Write-Err "Use -Pi or -NoPi, not both." }
+
+# ConvertFrom-Json -AsHashtable needs PowerShell 6; this also works on 5.1. The
+# tables are ordered so that a merge keeps the key order of the user's file.
+function ConvertTo-HashtableTree($value) {
+    if ($value -is [System.Management.Automation.PSCustomObject]) {
+        $table = [ordered]@{}
+        foreach ($p in $value.PSObject.Properties) { $table[$p.Name] = ConvertTo-HashtableTree $p.Value }
+        return $table
+    }
+    if ($value -is [array]) {
+        $items = @(foreach ($item in $value) { ConvertTo-HashtableTree $item })
+        return , $items
+    }
+    return $value
+}
+
+# The settings that the hooks are merged into, as ordered tables. Throws when the
+# file cannot be used: a merge into an empty table would discard the user's
+# settings.
+function Read-Settings($path) {
+    if (-not (Test-Path $path)) { return [ordered]@{} }
+    $text = Get-Content $path -Raw -Encoding UTF8
+    if ([string]::IsNullOrWhiteSpace($text)) { return [ordered]@{} }
+    $settings = ConvertTo-HashtableTree (ConvertFrom-Json $text)
+    if ($settings -isnot [System.Collections.IDictionary]) { throw "expected a JSON object" }
+    if ($settings.Contains("hooks")) {
+        $valid = $settings["hooks"] -is [System.Collections.IDictionary]
+        if ($valid) {
+            foreach ($entries in $settings["hooks"].Values) {
+                if ($entries -isnot [array]) { $valid = $false; continue }
+                foreach ($entry in $entries) { if ($entry -isnot [System.Collections.IDictionary]) { $valid = $false } }
+            }
+        }
+        if (-not $valid) { throw '"hooks" must be an object of lists of objects' }
+    }
+    return $settings
+}
+
+# -Encoding UTF8 writes a byte order mark on 5.1, which many JSON readers reject.
+function Write-Json($path, $value) {
+    $json = ($value | ConvertTo-Json -Depth 10) + [Environment]::NewLine
+    $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
+    [System.IO.File]::WriteAllText($fullPath, $json, (New-Object System.Text.UTF8Encoding $false))
+}
 
 # Resolve the script's own directory.
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -55,6 +110,23 @@ if (-not $BinPath) {
 
 Write-Ok "Found binary at $BinPath"
 
+# --- Check existing settings ---
+# Stop before the first change when a file cannot be used.
+
+$settingsOk = $true
+foreach ($file in @($SettingsFile, $CodexHooksFile)) {
+    try { $null = Read-Settings $file }
+    catch {
+        # 5.1 ends a parse error with the whole file, which can hold secrets.
+        $reason = $_.Exception.Message -replace '(?s)(\(\d+\)): .*$', '$1'
+        Write-Host "Cannot use ${file}: $reason"
+        $settingsOk = $false
+    }
+}
+if (-not $settingsOk) {
+    Write-Err "Nothing was installed or changed. Fix the file above and run the installer again."
+}
+
 # --- Determine install location ---
 
 $DefaultDir = "$env:LOCALAPPDATA\Programs\engraph"
@@ -77,7 +149,7 @@ Write-Info "Installing $Binary to $InstallDir"
 
 # Delete-then-copy. If the existing binary is mmap'd by a running Claude
 # session, Remove-Item will hit a file lock and surface a clear error so the
-# user can quit those sessions before retrying — better than installing a
+# user can quit those sessions before retrying -- better than installing a
 # half-replaced binary.
 $Dest = Join-Path $InstallDir $Binary
 if (Test-Path $Dest) {
@@ -102,7 +174,7 @@ if ($userPath -notlike "*$InstallDir*") {
     }
 }
 
-# Build the path the way Claude Code likes — forward slashes work portably.
+# Build the path the way Claude Code likes -- forward slashes work portably.
 $EngraphPath = (Join-Path $InstallDir $Binary) -replace '\\', '/'
 
 # --- Configure Claude Code settings.json ---
@@ -113,59 +185,51 @@ if (-not (Test-Path $ClaudeDir)) {
     New-Item -ItemType Directory -Path $ClaudeDir -Force | Out-Null
 }
 
-$settings = @{}
-if (Test-Path $SettingsFile) {
-    try {
-        $settings = Get-Content $SettingsFile -Raw | ConvertFrom-Json -AsHashtable
-    }
-    catch {
-        $settings = @{}
-    }
-}
+$settings = Read-Settings $SettingsFile
 
 # The hooks engraph implements today.
-$hooksConfig = @{
+$hooksConfig = [ordered]@{
     "SessionStart" = @(
-        @{
+        [ordered]@{
             matcher = ""
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook session-start" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-start" })
         }
     )
     "PreToolUse" = @(
-        @{
+        [ordered]@{
             matcher = "Bash"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook pre-bash" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook pre-bash" })
         },
-        @{
+        [ordered]@{
             matcher = "Grep"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook pre-grep" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook pre-grep" })
         }
     )
     "PostToolUse" = @(
-        @{
+        [ordered]@{
             matcher = "Read"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook post-read" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook post-read" })
         }
-        @{
+        [ordered]@{
             matcher = "Bash"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook post-bash" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook post-bash" })
         }
     )
     "SessionEnd" = @(
-        @{
+        [ordered]@{
             matcher = ""
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook session-end" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-end" })
         }
     )
 }
 
-if (-not $settings.ContainsKey("hooks")) {
-    $settings["hooks"] = @{}
+if (-not $settings.Contains("hooks")) {
+    $settings["hooks"] = [ordered]@{}
 }
 
 foreach ($event in $hooksConfig.Keys) {
     $newEntries = $hooksConfig[$event]
-    if ($settings["hooks"].ContainsKey($event)) {
+    if ($settings["hooks"].Contains($event)) {
         # Filter out any pre-existing engraph entry so a re-install replaces
         # rather than duplicates.
         $existing = $settings["hooks"][$event] | Where-Object {
@@ -184,7 +248,7 @@ foreach ($event in $hooksConfig.Keys) {
     }
 }
 
-$settings | ConvertTo-Json -Depth 10 | Set-Content $SettingsFile -Encoding UTF8
+Write-Json $SettingsFile $settings
 Write-Ok "Updated $SettingsFile"
 
 # --- Configure Codex hooks ---
@@ -195,37 +259,29 @@ if (-not (Test-Path $CodexDir)) {
     New-Item -ItemType Directory -Path $CodexDir -Force | Out-Null
 }
 
-$codexSettings = @{}
-if (Test-Path $CodexHooksFile) {
-    try {
-        $codexSettings = Get-Content $CodexHooksFile -Raw | ConvertFrom-Json -AsHashtable
-    }
-    catch {
-        $codexSettings = @{}
-    }
-}
+$codexSettings = Read-Settings $CodexHooksFile
 
-$codexHooksConfig = @{
+$codexHooksConfig = [ordered]@{
     "SessionStart" = @(
-        @{
+        [ordered]@{
             matcher = ""
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook session-start --client codex" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-start --client codex" })
         }
     )
     "Stop" = @(
-        @{
-            hooks = @(@{ type = "command"; command = "$EngraphPath hook session-end" })
+        [ordered]@{
+            hooks = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-end" })
         }
     )
 }
 
-if (-not $codexSettings.ContainsKey("hooks")) {
-    $codexSettings["hooks"] = @{}
+if (-not $codexSettings.Contains("hooks")) {
+    $codexSettings["hooks"] = [ordered]@{}
 }
 
 foreach ($event in $codexHooksConfig.Keys) {
     $newEntries = $codexHooksConfig[$event]
-    if ($codexSettings["hooks"].ContainsKey($event)) {
+    if ($codexSettings["hooks"].Contains($event)) {
         $existing = $codexSettings["hooks"][$event] | Where-Object {
             $hasEngraph = $false
             foreach ($h in $_.hooks) {
@@ -242,8 +298,65 @@ foreach ($event in $codexHooksConfig.Keys) {
     }
 }
 
-$codexSettings | ConvertTo-Json -Depth 10 | Set-Content $CodexHooksFile -Encoding UTF8
+Write-Json $CodexHooksFile $codexSettings
 Write-Ok "Updated $CodexHooksFile"
+
+# --- Install Pi extension ---
+# Pi has no hooks file: an extension in its agent directory calls the same
+# `engraph hook` commands. Resolve the source like the binary: next to this
+# script (release archive layout), else the repo root (source checkout).
+
+Write-Info "Configuring Pi"
+
+$PiExtension = Join-Path $PiDir "extensions\engraph.ts"
+$PiInstalled = $false
+
+if ($NoPi) {
+    Write-Host "Skipped (-NoPi)."
+}
+elseif (-not $Pi -and -not (Test-Path $PiDir) -and
+    -not (Get-Command pi -CommandType Application -ErrorAction SilentlyContinue)) {
+    Write-Host "Pi not found. Install its extension later with: install.ps1 -Pi"
+}
+else {
+    $PiExtensionSrc = @(
+        (Join-Path $ScriptDir "integrations\pi\engraph.ts"),
+        (Join-Path $ScriptDir "..\integrations\pi\engraph.ts")
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+    if ($PiExtensionSrc) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $PiExtension) -Force | Out-Null
+        # Unlink first: the destination can be a symlink to the source.
+        if (Test-Path $PiExtension) { Remove-Item $PiExtension -Force }
+        Copy-Item $PiExtensionSrc $PiExtension
+        $PiInstalled = $true
+        Write-Ok "Wrote $PiExtension"
+    }
+    else {
+        Write-Warn "Could not find integrations\pi\engraph.ts next to the installer; skipping Pi"
+    }
+}
+
+# True when Pi's settings.json already lists ~/.claude/skills (or the
+# engraph-refresh directory in it) under "skills". Only reads the file.
+function Test-PiLoadsClaudeSkills {
+    try {
+        $piSettings = Get-Content (Join-Path $PiDir "settings.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $skillsDir = [System.IO.Path]::GetFullPath((Join-Path $ClaudeDir "skills"))
+        $wanted = @($skillsDir, (Join-Path $skillsDir "engraph-refresh"))
+        foreach ($entry in @($piSettings.skills)) {
+            # `!` and `-` exclude.
+            if ($entry -isnot [string] -or $entry -match '^[!-]') { continue }
+            $path = $entry.TrimStart('+')
+            if ($path -match '^~([\\/]|$)') { $path = $env:USERPROFILE + $path.Substring(1) }
+            # Pi resolves relative entries from its agent directory.
+            if (-not [System.IO.Path]::IsPathRooted($path)) { $path = Join-Path $PiDir $path }
+            if ($wanted -contains [System.IO.Path]::GetFullPath($path).TrimEnd('\', '/')) { return $true }
+        }
+    }
+    catch { }
+    return $false
+}
 
 # --- Install memory-capture guidance ---
 # The writer commands (remember/bug/save) only get called if Claude is told
@@ -307,11 +420,13 @@ else {
     Write-Warn "Could not find docs/engraph.md next to the installer; skipping memory guidance"
 }
 
-# --- Install optional Claude Code skill(s) ---
+# --- Install optional skill(s) ---
 # Ship the `engraph-refresh` skill (reindex embeddings + opt-in code-graph
 # rebuild) into the user's skill directory, opt-in. Resolve the source like the
-# binary/md: next to this script (release archive layout), else ..\skills.
-Write-Info "Optional Claude Code skill"
+# binary/md: next to this script (release archive layout), else ..\skills. Pi
+# gets its own copy unless it already loads Claude Code's skills: two copies
+# would make it warn about a name collision.
+Write-Info "Optional skill for Claude Code and Pi"
 
 $SkillSrc = $null
 $skillPrimary  = Join-Path $ScriptDir "skills\engraph-refresh\SKILL.md"
@@ -332,6 +447,17 @@ if ($SkillSrc) {
         }
         Copy-Item $SkillSrc (Join-Path $SkillDest "SKILL.md") -Force
         Write-Ok "Installed skill to $SkillDest"
+        if ($PiInstalled) {
+            if (Test-PiLoadsClaudeSkills) {
+                Write-Info "Pi already loads skills from $ClaudeDir\skills"
+            }
+            else {
+                $PiSkillDest = Join-Path $PiDir "skills\engraph-refresh"
+                New-Item -ItemType Directory -Path $PiSkillDest -Force | Out-Null
+                Copy-Item $SkillSrc (Join-Path $PiSkillDest "SKILL.md") -Force
+                Write-Ok "Installed skill to $PiSkillDest"
+            }
+        }
     }
     else {
         Write-Host "Skipped. Install later by copying $SkillSrc to $ClaudeDir\skills\"
@@ -347,6 +473,9 @@ Write-Host ""
 Write-Host "Binary:    $Dest"
 Write-Host "Claude:    $SettingsFile"
 Write-Host "Codex:     $CodexHooksFile"
+if ($PiInstalled) {
+    Write-Host "Pi:        $PiExtension (run /reload in open Pi sessions)"
+}
 Write-Host "Memory:    $(Join-Path $ClaudeDir $MemoryImport.TrimStart('@')) (imported via $MemoryImport)"
 Write-Host "Database:  `$env:ENGRAPH_DB_PATH (default: %LOCALAPPDATA%\engraph\engraph.db)"
 Write-Host ""
@@ -354,15 +483,15 @@ Write-Host "Sanity check:"
 Write-Host "  $Dest --version"
 Write-Host "  $Dest gain"
 Write-Host ""
-Write-Host "Next: open Claude Code or Codex in any project. SessionStart will"
-Write-Host "auto-inject a brief if there's prior context for that cwd. In Claude,"
+Write-Host "Next: open Claude Code, Codex, or Pi in any project. Session start will"
+Write-Host "auto-inject a brief if there's prior context for that cwd. In Claude and Pi,"
 Write-Host "Bash commands matching a wrapper (git log, cargo test, etc.) will be"
 Write-Host "silently rewritten to route through 'engraph run'. After"
 Write-Host "'engraph index .', Grep on a bareword symbol indexed in the codegraph"
 Write-Host "is redirected to 'engraph subgraph <symbol>'."
 Write-Host ""
 Write-Host "Codegraph features (engraph index / subgraph) need external SCIP"
-Write-Host "indexers — one per language (rust-analyzer, scip-python, scip-go,"
+Write-Host "indexers -- one per language (rust-analyzer, scip-python, scip-go,"
 Write-Host "scip-typescript, scip-java). The installer is a bash script, so it"
 Write-Host "needs WSL or Git Bash."
 

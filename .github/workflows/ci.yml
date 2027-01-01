@@ -285,6 +285,7 @@ jobs:
           cp scripts/install.sh dist/
           cp scripts/install.ps1 dist/
           cp docs/engraph.md docs/engraph-embeddings.md dist/
+          cp -R skills integrations dist/
           chmod +x dist/install.sh
           tar -czf "$ARCHIVE" -C dist .
           echo "ARCHIVE=$ARCHIVE" >> $GITHUB_ENV
@@ -302,6 +303,7 @@ jobs:
           Copy-Item "scripts\install.ps1" dist\
           Copy-Item "docs\engraph.md" dist\
           Copy-Item "docs\engraph-embeddings.md" dist\
+          Copy-Item "skills", "integrations" dist\ -Recurse
           Compress-Archive -Path "dist\*" -DestinationPath $archive
           echo "ARCHIVE=$archive" >> $env:GITHUB_ENV
 

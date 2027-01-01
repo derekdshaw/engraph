@@ -2,10 +2,11 @@
 
 Changes since v0.3.0.
 
-Last update: 2026-12-31, main at `113f5f0`
+Last update: 2026-12-31, main at `2c54606`
 
 ## Features
 
+- **Pi support.** The install scripts copy a Pi extension to `~/.pi/agent/extensions/engraph.ts` when they find Pi, or when you use `--pi` (`-Pi` on Windows). It gives Pi the command filters, the symbol redirect, the symbol list after a file read, the session brief, and the session ingest. With `pi-claude-bridge`, Claude Code runs the two session hooks, so the extension does not run them again.
 - **Command lists get their filters.** The pre-bash hook rewrites each command of a list: `cd x && rg foo`, `a; b`, `a || b`, and one command per line. A command that has a filter runs through `engraph run`, and the rest of the list stays as written. `engraph run` exits with the code of the command, so `&&` and `||` branch the same way. A command with a redirect, a comment, or a pipe into a command that reads the bytes (`rg x | cut -f1`) stays as written, and a list with a group, subshell, loop, conditional, background job, or command substitution is not rewritten. Before, the hook skipped every list, which held most of the `rg` and `cat` output in recent sessions.
 - **Bash output in gain.** A new PostToolUse(Bash) hook, `engraph hook post-bash`, records the tokens of the output of each Bash call as a `hook` / `bash_output` row in `engraph gain`. Next to the `wrapped_cmd` rows, it shows how much of the Bash output the filters see. The tokens are counted in a detached child process, so the hook returns in approximately 10 ms. It does not count as savings. The install scripts add the hook.
 - **Python edits in gain.** The pre-bash hook counts the Python heredoc scripts that read a file and write it back, the edits that the Edit tool makes, as `hook` / `python_edit` rows. It does not block them.
@@ -42,6 +43,9 @@ Last update: 2026-12-31, main at `113f5f0`
 
 ## Bugs
 
+- The install scripts replaced a malformed `~/.claude/settings.json` or Codex `hooks.json` with a file that had only the engraph hooks. They now report the error and stop before they change anything. `install.sh` also did this to a valid file with a byte order mark, which it now reads.
+- `install.ps1` did not run on Windows PowerShell 5.1, the version that Windows includes. It now runs there, and it writes JSON files without a byte order mark.
+- The release archives did not contain the `engraph-refresh` skill, so the install scripts could not offer it.
 - `engraph subgraph schema::run_migrations` found nothing, because a free function or a type has no parent in its qualified name. When no longer part of the path matches, `engraph subgraph` now tries the last segment. The grep redirect does not, so a search for `self.config` stays a text search.
 - The pre-bash hook joined the lines of a multi-line command into one command: `git status` and `git log -n 5` on two lines ran as `git status git log -n 5`.
 - The pre-bash hook dropped a comment from a command that it rewrote, so text after the comment ran: `git log -n 5 # head | less` piped into `less`.

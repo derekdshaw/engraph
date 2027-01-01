@@ -4,14 +4,17 @@ set -euo pipefail
 # Engraph installer for macOS and Linux.
 # Resolves the `engraph` binary relative to this script's directory (matches
 # the layout of the release archive), installs it under a per-user prefix,
-# and wires Claude Code hooks into settings.json plus Codex SessionStart/Stop
-# hooks into hooks.json.
+# and wires Claude Code hooks into settings.json, Codex SessionStart/Stop
+# hooks into hooks.json, and, when Pi is present, the Pi extension.
 
 BINARY="engraph"
 CLAUDE_DIR="$HOME/.claude"
 SETTINGS_FILE="$CLAUDE_DIR/settings.json"
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
 CODEX_HOOKS_FILE="$CODEX_DIR/hooks.json"
+PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+PI_DIR="${PI_DIR/#\~/$HOME}"
+PI_MODE="auto"
 
 # Colors
 RED='\033[0;31m'
@@ -25,6 +28,27 @@ info()  { printf "${CYAN}${BOLD}==> ${RESET}${BOLD}%s${RESET}\n" "$*"; }
 ok()    { printf "${GREEN}${BOLD} OK ${RESET}%s\n" "$*"; }
 warn()  { printf "${YELLOW}${BOLD}WARN${RESET} %s\n" "$*"; }
 err()   { printf "${RED}${BOLD}ERR ${RESET}%s\n" "$*"; exit 1; }
+
+usage() {
+    cat <<'EOF'
+Usage: install.sh [--pi | --no-pi]
+
+  --pi      Install the Pi extension even if Pi is not detected
+  --no-pi   Do not install the Pi extension (an installed one is left alone)
+
+By default the Pi extension is installed when ~/.pi/agent (or
+$PI_CODING_AGENT_DIR) exists or `pi` is on PATH.
+EOF
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        --pi) PI_MODE="on" ;;
+        --no-pi) PI_MODE="off" ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage >&2; err "Unknown option: $arg" ;;
+    esac
+done
 
 # Resolve the directory containing this script (handles symlinks).
 script_dir() {
@@ -69,6 +93,41 @@ if [ -z "$BIN_PATH" ]; then
 fi
 
 ok "Found binary at $BIN_PATH"
+
+# --- Check existing settings ---
+# The hooks are merged into these files. Stop before the first change when one
+# cannot be read: a merge into an empty object would discard the user's settings.
+
+if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
+    err "python3 or python is required for JSON merging. Install Python and retry."
+fi
+
+PYTHON=$(command -v python3 2>/dev/null || command -v python 2>/dev/null)
+
+"$PYTHON" - "$SETTINGS_FILE" "$CODEX_HOOKS_FILE" <<'PYEOF' || err "Nothing was installed or changed. Fix the file above and run the installer again."
+import json, os, sys
+
+failed = False
+for path in sys.argv[1:]:
+    if not os.path.exists(path):
+        continue
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+        settings = json.loads(text) if text.strip() else {}
+        if not isinstance(settings, dict):
+            raise ValueError("expected a JSON object")
+        hooks = settings.get("hooks", {})
+        if not isinstance(hooks, dict) or not all(
+            isinstance(entries, list) and all(isinstance(e, dict) for e in entries)
+            for entries in hooks.values()
+        ):
+            raise ValueError('"hooks" must be an object of lists of objects')
+    except (OSError, ValueError) as e:
+        print(f"Cannot use {path}: {e}")
+        failed = True
+sys.exit(1 if failed else 0)
+PYEOF
 
 # --- Determine install location ---
 
@@ -120,12 +179,6 @@ info "Configuring Claude Code hooks"
 
 mkdir -p "$CLAUDE_DIR"
 
-if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
-    err "python3 or python is required for JSON merging. Install Python and retry."
-fi
-
-PYTHON=$(command -v python3 2>/dev/null || command -v python 2>/dev/null)
-
 "$PYTHON" - "$SETTINGS_FILE" "$ENGRAPH" <<'PYEOF'
 import json, os, sys
 
@@ -133,11 +186,10 @@ settings_path, engraph = sys.argv[1], sys.argv[2]
 
 settings = {}
 if os.path.exists(settings_path):
-    try:
-        with open(settings_path) as f:
-            settings = json.load(f)
-    except json.JSONDecodeError:
-        settings = {}
+    with open(settings_path, encoding="utf-8-sig") as f:
+        text = f.read()
+    # A malformed file stops the installer here too, with the file as it was.
+    settings = json.loads(text) if text.strip() else {}
 
 # The hooks engraph implements today.
 hooks_config = {
@@ -206,11 +258,9 @@ hooks_path, engraph = sys.argv[1], sys.argv[2]
 
 settings = {}
 if os.path.exists(hooks_path):
-    try:
-        with open(hooks_path) as f:
-            settings = json.load(f)
-    except json.JSONDecodeError:
-        settings = {}
+    with open(hooks_path, encoding="utf-8-sig") as f:
+        text = f.read()
+    settings = json.loads(text) if text.strip() else {}
 
 hooks_config = {
     "SessionStart": [{
@@ -241,6 +291,63 @@ with open(hooks_path, "w") as f:
 PYEOF
 
 ok "Updated $CODEX_HOOKS_FILE"
+
+# --- Install Pi extension ---
+# Pi has no hooks file: an extension in its agent directory calls the same
+# `engraph hook` commands. Resolve the source like the binary: next to this
+# script (release archive layout), else the repo root (source checkout).
+
+info "Configuring Pi"
+
+PI_EXTENSION="$PI_DIR/extensions/engraph.ts"
+PI_INSTALLED=""
+
+if [ "$PI_MODE" = "off" ]; then
+    echo "Skipped (--no-pi)."
+elif [ "$PI_MODE" = "auto" ] && [ ! -d "$PI_DIR" ] && ! command -v pi &>/dev/null; then
+    echo "Pi not found. Install its extension later with: $0 --pi"
+else
+    PI_EXTENSION_SRC=""
+    if [ -f "$SCRIPT_DIR/integrations/pi/engraph.ts" ]; then
+        PI_EXTENSION_SRC="$SCRIPT_DIR/integrations/pi/engraph.ts"
+    elif [ -f "$SCRIPT_DIR/../integrations/pi/engraph.ts" ]; then
+        PI_EXTENSION_SRC="$SCRIPT_DIR/../integrations/pi/engraph.ts"
+    fi
+
+    if [ -n "$PI_EXTENSION_SRC" ]; then
+        mkdir -p "$PI_DIR/extensions"
+        # Unlink first: the destination can be a symlink to the source.
+        rm -f "$PI_EXTENSION"
+        cp "$PI_EXTENSION_SRC" "$PI_EXTENSION"
+        PI_INSTALLED=1
+        ok "Wrote $PI_EXTENSION"
+    else
+        warn "Could not find integrations/pi/engraph.ts next to the installer; skipping Pi"
+    fi
+fi
+
+# True when Pi's settings.json already lists ~/.claude/skills (or the
+# engraph-refresh directory in it) under "skills". Only reads the file.
+pi_loads_claude_skills() {
+    "$PYTHON" - "$PI_DIR" "$CLAUDE_DIR/skills" <<'PYEOF'
+import json, os, sys
+
+pi_dir, claude_skills = sys.argv[1], os.path.realpath(sys.argv[2])
+try:
+    with open(os.path.join(pi_dir, "settings.json"), encoding="utf-8-sig") as f:
+        entries = json.load(f).get("skills") or []
+    # Pi resolves relative entries from its agent directory; `!` and `-` exclude.
+    paths = [
+        os.path.realpath(os.path.join(pi_dir, os.path.expanduser(e.lstrip("+"))))
+        for e in entries
+        if isinstance(e, str) and e[:1] not in ("!", "-")
+    ]
+except (OSError, ValueError, AttributeError, TypeError):
+    sys.exit(1)
+wanted = (claude_skills, os.path.join(claude_skills, "engraph-refresh"))
+sys.exit(0 if any(p in wanted for p in paths) else 1)
+PYEOF
+}
 
 # --- Install memory-capture guidance ---
 # The writer commands (remember/bug/save) only get called if Claude is told
@@ -296,12 +403,13 @@ else
     warn "Could not find docs/engraph.md next to the installer; skipping memory guidance"
 fi
 
-# --- Install optional Claude Code skill(s) ---
+# --- Install optional skill(s) ---
 # Ship the `engraph-refresh` skill (reindex embeddings + opt-in code-graph
 # rebuild) into the user's skill directory, opt-in. Resolve the source like the
 # binary/md: next to this script (release archive layout), else ../skills
-# (source checkout).
-info "Optional Claude Code skill"
+# (source checkout). Pi gets its own copy unless it already loads Claude Code's
+# skills: two copies would make it warn about a name collision.
+info "Optional skill for Claude Code and Pi"
 
 SKILL_SRC=""
 if [ -f "$SCRIPT_DIR/skills/engraph-refresh/SKILL.md" ]; then
@@ -318,6 +426,16 @@ if [ -n "$SKILL_SRC" ]; then
             mkdir -p "$SKILL_DEST"
             cp "$SKILL_SRC/SKILL.md" "$SKILL_DEST/SKILL.md"
             ok "Installed skill to $SKILL_DEST"
+            if [ -n "$PI_INSTALLED" ]; then
+                if pi_loads_claude_skills; then
+                    info "Pi already loads skills from $CLAUDE_DIR/skills"
+                else
+                    PI_SKILL_DEST="$PI_DIR/skills/engraph-refresh"
+                    mkdir -p "$PI_SKILL_DEST"
+                    cp "$SKILL_SRC/SKILL.md" "$PI_SKILL_DEST/SKILL.md"
+                    ok "Installed skill to $PI_SKILL_DEST"
+                fi
+            fi
             ;;
         *)
             echo "Skipped. Install later by copying $SKILL_SRC to $CLAUDE_DIR/skills/"
@@ -333,6 +451,9 @@ echo ""
 echo "Binary:    $ENGRAPH"
 echo "Claude:    $SETTINGS_FILE"
 echo "Codex:     $CODEX_HOOKS_FILE"
+if [ -n "$PI_INSTALLED" ]; then
+    echo "Pi:        $PI_EXTENSION (run /reload in open Pi sessions)"
+fi
 echo "Memory:    $CLAUDE_DIR/${MEMORY_IMPORT#@} (imported via $MEMORY_IMPORT)"
 echo "Database:  \$ENGRAPH_DB_PATH (default: ~/.local/share/engraph/engraph.db)"
 echo ""
@@ -340,8 +461,8 @@ echo "Sanity check:"
 echo "  $ENGRAPH --version"
 echo "  $ENGRAPH gain"
 echo ""
-echo "Next: open Claude Code or Codex in any project. SessionStart will"
-echo "auto-inject a brief if there's prior context for that cwd. In Claude,"
+echo "Next: open Claude Code, Codex, or Pi in any project. Session start will"
+echo "auto-inject a brief if there's prior context for that cwd. In Claude and Pi,"
 echo "Bash commands matching a wrapper (git log, cargo test, etc.) will be"
 echo "silently rewritten to route through 'engraph run'. After"
 echo "'engraph index .', Grep on a bareword symbol indexed in the codegraph"

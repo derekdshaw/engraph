@@ -1,6 +1,6 @@
 # engraph
 
-A Rust CLI that cuts coding-agent (Claude Code, Codex) token usage via
+A Rust CLI that cuts coding-agent (Claude Code, Codex, Pi) token usage via
 persistent session memory, scoped retrieval, deterministic compression of
 command output, and telemetry measuring the savings. Local-first: one SQLite file at
 `~/.local/share/engraph/engraph.db` (override `ENGRAPH_DB_PATH`). No daemon.
@@ -8,7 +8,10 @@ command output, and telemetry measuring the savings. Local-first: one SQLite fil
 This repo **dogfoods itself** — the `engraph` binary is wired into Claude Code
 hooks (`~/.claude/settings.json`: pre-bash, pre-grep, post-read, post-bash,
 SessionStart, SessionEnd) and Codex hooks (`~/.codex/hooks.json`: SessionStart, Stop). Changes
-here affect the live session you're in.
+here affect the live session you're in. Pi gets the same hooks through
+`integrations/pi/engraph.ts`, which the installers copy to
+`~/.pi/agent/extensions/`; it depends on the hooks' stdin and stdout JSON, so
+change them together.
 
 ## Use engraph for search before broad grep/read
 
