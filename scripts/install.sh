@@ -94,6 +94,41 @@ fi
 
 ok "Found binary at $BIN_PATH"
 
+# --- Check existing settings ---
+# The hooks are merged into these files. Stop before the first change when one
+# cannot be read: a merge into an empty object would discard the user's settings.
+
+if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
+    err "python3 or python is required for JSON merging. Install Python and retry."
+fi
+
+PYTHON=$(command -v python3 2>/dev/null || command -v python 2>/dev/null)
+
+"$PYTHON" - "$SETTINGS_FILE" "$CODEX_HOOKS_FILE" <<'PYEOF' || err "Nothing was installed or changed. Fix the file above and run the installer again."
+import json, os, sys
+
+failed = False
+for path in sys.argv[1:]:
+    if not os.path.exists(path):
+        continue
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+        settings = json.loads(text) if text.strip() else {}
+        if not isinstance(settings, dict):
+            raise ValueError("expected a JSON object")
+        hooks = settings.get("hooks", {})
+        if not isinstance(hooks, dict) or not all(
+            isinstance(entries, list) and all(isinstance(e, dict) for e in entries)
+            for entries in hooks.values()
+        ):
+            raise ValueError('"hooks" must be an object of lists of objects')
+    except (OSError, ValueError) as e:
+        print(f"Cannot use {path}: {e}")
+        failed = True
+sys.exit(1 if failed else 0)
+PYEOF
+
 # --- Determine install location ---
 
 if [ "$(uname)" = "Darwin" ]; then
@@ -144,12 +179,6 @@ info "Configuring Claude Code hooks"
 
 mkdir -p "$CLAUDE_DIR"
 
-if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
-    err "python3 or python is required for JSON merging. Install Python and retry."
-fi
-
-PYTHON=$(command -v python3 2>/dev/null || command -v python 2>/dev/null)
-
 "$PYTHON" - "$SETTINGS_FILE" "$ENGRAPH" <<'PYEOF'
 import json, os, sys
 
@@ -157,11 +186,10 @@ settings_path, engraph = sys.argv[1], sys.argv[2]
 
 settings = {}
 if os.path.exists(settings_path):
-    try:
-        with open(settings_path) as f:
-            settings = json.load(f)
-    except json.JSONDecodeError:
-        settings = {}
+    with open(settings_path, encoding="utf-8-sig") as f:
+        text = f.read()
+    # A malformed file stops the installer here too, with the file as it was.
+    settings = json.loads(text) if text.strip() else {}
 
 # The hooks engraph implements today.
 hooks_config = {
@@ -230,11 +258,9 @@ hooks_path, engraph = sys.argv[1], sys.argv[2]
 
 settings = {}
 if os.path.exists(hooks_path):
-    try:
-        with open(hooks_path) as f:
-            settings = json.load(f)
-    except json.JSONDecodeError:
-        settings = {}
+    with open(hooks_path, encoding="utf-8-sig") as f:
+        text = f.read()
+    settings = json.loads(text) if text.strip() else {}
 
 hooks_config = {
     "SessionStart": [{

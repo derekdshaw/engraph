@@ -43,6 +43,7 @@ Last update: 2026-12-31, main at `2c54606`
 
 ## Bugs
 
+- The install scripts replaced a malformed `~/.claude/settings.json` or Codex `hooks.json` with a file that had only the engraph hooks. They now report the error and stop before they change anything. `install.sh` also did this to a valid file with a byte order mark, which it now reads.
 - `install.ps1` did not run on Windows PowerShell 5.1, the version that Windows includes. It now runs there, and it writes JSON files without a byte order mark.
 - The release archives did not contain the `engraph-refresh` skill, so the install scripts could not offer it.
 - `engraph subgraph schema::run_migrations` found nothing, because a free function or a type has no parent in its qualified name. When no longer part of the path matches, `engraph subgraph` now tries the last segment. The grep redirect does not, so a search for `self.config` stays a text search.

@@ -29,10 +29,11 @@ function Write-Err($msg)  { Write-Host "ERR $msg" -ForegroundColor Red; exit 1 }
 
 if ($Pi -and $NoPi) { Write-Err "Use -Pi or -NoPi, not both." }
 
-# ConvertFrom-Json -AsHashtable needs PowerShell 6; this also works on 5.1.
+# ConvertFrom-Json -AsHashtable needs PowerShell 6; this also works on 5.1. The
+# tables are ordered so that a merge keeps the key order of the user's file.
 function ConvertTo-HashtableTree($value) {
     if ($value -is [System.Management.Automation.PSCustomObject]) {
-        $table = @{}
+        $table = [ordered]@{}
         foreach ($p in $value.PSObject.Properties) { $table[$p.Name] = ConvertTo-HashtableTree $p.Value }
         return $table
     }
@@ -41,6 +42,28 @@ function ConvertTo-HashtableTree($value) {
         return , $items
     }
     return $value
+}
+
+# The settings that the hooks are merged into, as ordered tables. Throws when the
+# file cannot be used: a merge into an empty table would discard the user's
+# settings.
+function Read-Settings($path) {
+    if (-not (Test-Path $path)) { return [ordered]@{} }
+    $text = Get-Content $path -Raw -Encoding UTF8
+    if ([string]::IsNullOrWhiteSpace($text)) { return [ordered]@{} }
+    $settings = ConvertTo-HashtableTree (ConvertFrom-Json $text)
+    if ($settings -isnot [System.Collections.IDictionary]) { throw "expected a JSON object" }
+    if ($settings.Contains("hooks")) {
+        $valid = $settings["hooks"] -is [System.Collections.IDictionary]
+        if ($valid) {
+            foreach ($entries in $settings["hooks"].Values) {
+                if ($entries -isnot [array]) { $valid = $false; continue }
+                foreach ($entry in $entries) { if ($entry -isnot [System.Collections.IDictionary]) { $valid = $false } }
+            }
+        }
+        if (-not $valid) { throw '"hooks" must be an object of lists of objects' }
+    }
+    return $settings
 }
 
 # -Encoding UTF8 writes a byte order mark on 5.1, which many JSON readers reject.
@@ -86,6 +109,23 @@ if (-not $BinPath) {
 }
 
 Write-Ok "Found binary at $BinPath"
+
+# --- Check existing settings ---
+# Stop before the first change when a file cannot be used.
+
+$settingsOk = $true
+foreach ($file in @($SettingsFile, $CodexHooksFile)) {
+    try { $null = Read-Settings $file }
+    catch {
+        # 5.1 ends a parse error with the whole file, which can hold secrets.
+        $reason = $_.Exception.Message -replace '(?s)(\(\d+\)): .*$', '$1'
+        Write-Host "Cannot use ${file}: $reason"
+        $settingsOk = $false
+    }
+}
+if (-not $settingsOk) {
+    Write-Err "Nothing was installed or changed. Fix the file above and run the installer again."
+}
 
 # --- Determine install location ---
 
@@ -145,59 +185,51 @@ if (-not (Test-Path $ClaudeDir)) {
     New-Item -ItemType Directory -Path $ClaudeDir -Force | Out-Null
 }
 
-$settings = @{}
-if (Test-Path $SettingsFile) {
-    try {
-        $settings = ConvertTo-HashtableTree (Get-Content $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json)
-    }
-    catch {
-        $settings = @{}
-    }
-}
+$settings = Read-Settings $SettingsFile
 
 # The hooks engraph implements today.
-$hooksConfig = @{
+$hooksConfig = [ordered]@{
     "SessionStart" = @(
-        @{
+        [ordered]@{
             matcher = ""
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook session-start" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-start" })
         }
     )
     "PreToolUse" = @(
-        @{
+        [ordered]@{
             matcher = "Bash"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook pre-bash" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook pre-bash" })
         },
-        @{
+        [ordered]@{
             matcher = "Grep"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook pre-grep" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook pre-grep" })
         }
     )
     "PostToolUse" = @(
-        @{
+        [ordered]@{
             matcher = "Read"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook post-read" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook post-read" })
         }
-        @{
+        [ordered]@{
             matcher = "Bash"
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook post-bash" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook post-bash" })
         }
     )
     "SessionEnd" = @(
-        @{
+        [ordered]@{
             matcher = ""
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook session-end" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-end" })
         }
     )
 }
 
-if (-not $settings.ContainsKey("hooks")) {
-    $settings["hooks"] = @{}
+if (-not $settings.Contains("hooks")) {
+    $settings["hooks"] = [ordered]@{}
 }
 
 foreach ($event in $hooksConfig.Keys) {
     $newEntries = $hooksConfig[$event]
-    if ($settings["hooks"].ContainsKey($event)) {
+    if ($settings["hooks"].Contains($event)) {
         # Filter out any pre-existing engraph entry so a re-install replaces
         # rather than duplicates.
         $existing = $settings["hooks"][$event] | Where-Object {
@@ -227,37 +259,29 @@ if (-not (Test-Path $CodexDir)) {
     New-Item -ItemType Directory -Path $CodexDir -Force | Out-Null
 }
 
-$codexSettings = @{}
-if (Test-Path $CodexHooksFile) {
-    try {
-        $codexSettings = ConvertTo-HashtableTree (Get-Content $CodexHooksFile -Raw -Encoding UTF8 | ConvertFrom-Json)
-    }
-    catch {
-        $codexSettings = @{}
-    }
-}
+$codexSettings = Read-Settings $CodexHooksFile
 
-$codexHooksConfig = @{
+$codexHooksConfig = [ordered]@{
     "SessionStart" = @(
-        @{
+        [ordered]@{
             matcher = ""
-            hooks   = @(@{ type = "command"; command = "$EngraphPath hook session-start --client codex" })
+            hooks   = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-start --client codex" })
         }
     )
     "Stop" = @(
-        @{
-            hooks = @(@{ type = "command"; command = "$EngraphPath hook session-end" })
+        [ordered]@{
+            hooks = @([ordered]@{ type = "command"; command = "$EngraphPath hook session-end" })
         }
     )
 }
 
-if (-not $codexSettings.ContainsKey("hooks")) {
-    $codexSettings["hooks"] = @{}
+if (-not $codexSettings.Contains("hooks")) {
+    $codexSettings["hooks"] = [ordered]@{}
 }
 
 foreach ($event in $codexHooksConfig.Keys) {
     $newEntries = $codexHooksConfig[$event]
-    if ($codexSettings["hooks"].ContainsKey($event)) {
+    if ($codexSettings["hooks"].Contains($event)) {
         $existing = $codexSettings["hooks"][$event] | Where-Object {
             $hasEngraph = $false
             foreach ($h in $_.hooks) {
