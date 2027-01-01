@@ -190,7 +190,7 @@ cd engraph-<version>-x86_64-pc-windows-msvc
 .\install.ps1
 ```
 
-The install script places the binary under a per-user prefix, merges the `SessionStart`, `PreToolUse(Bash, Grep)`, `PostToolUse(Read, Bash)`, and `SessionEnd` hooks into `~/.claude/settings.json`, and merges Codex `SessionStart`/`Stop` hooks into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It also installs the memory-capture guidance (`docs/engraph.md` → `~/.claude/engraph.md`, imported via `@engraph.md` in your `CLAUDE.md`), offers to install the [`engraph-refresh` skill](#claude-code-skill-engraph-refresh), and offers to run the SCIP-indexer installer. Re-running replaces existing entries in-place rather than duplicating them.
+The install script places the binary under a per-user prefix, merges the `SessionStart`, `PreToolUse(Bash, Grep)`, `PostToolUse(Read, Bash)`, and `SessionEnd` hooks into `~/.claude/settings.json`, and merges Codex `SessionStart`/`Stop` hooks into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). When it finds Pi, it also installs the [Pi extension](#wire-into-pi). It also installs the memory-capture guidance (`docs/engraph.md` → `~/.claude/engraph.md`, imported via `@engraph.md` in your `CLAUDE.md`), offers to install the [`engraph-refresh` skill](#claude-code-skill-engraph-refresh), and offers to run the SCIP-indexer installer. Re-running replaces existing entries in-place rather than duplicating them.
 
 If you build with `--features embeddings`, swap the memory-guidance import to the embeddings variant — `docs/engraph-embeddings.md`, a superset of `docs/engraph.md` that adds a *Semantic recall* section steering Claude to prefer `engraph recall --hybrid` for conversation memory. Copy it to `~/.claude/engraph-embeddings.md` and import `@engraph-embeddings.md` (instead of `@engraph.md`) in your `CLAUDE.md`. Use exactly one of the two. When you run the install script again, it keeps that import and refreshes the file.
 
@@ -308,11 +308,29 @@ Add to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`):
 
 The install script does this automatically.
 
+## Wire into Pi
+
+[Pi](https://github.com/earendil-works/pi) has no hooks file, so engraph ships an extension, [`integrations/pi/engraph.ts`](integrations/pi/engraph.ts), that calls the same hooks:
+
+| Pi event | engraph hook | Effect |
+|---|---|---|
+| `tool_call` (`bash`) | `pre-bash` | compresses the command's output, or redirects a symbol search to `engraph subgraph` |
+| `tool_result` (`read`) | `post-read` | appends the file's indexed symbols |
+| `tool_result` (`bash`) | `post-bash` | counts output tokens in the background |
+| `before_agent_start` | `session-start` | adds the project brief, once per session |
+| `session_shutdown` | `session-end` | ingests the conversation |
+
+The install script copies it to `~/.pi/agent/extensions/engraph.ts` (or under `$PI_CODING_AGENT_DIR`) when that agent directory exists or `pi` is on `PATH`. Use `--pi` / `--no-pi` (`-Pi` / `-NoPi` on Windows) to decide yourself. To install it by hand, copy the file there. `engraph` must be on `PATH`. Run `/reload` in open Pi sessions.
+
+- With [`pi-claude-bridge`](https://github.com/elidickinson/pi-claude-bridge), Claude Code runs the session hooks of `~/.claude/settings.json` itself, so the extension leaves those two to it. The tool hooks stay active, because Pi runs the tools.
+- If `engraph` is missing or fails, commands and reads run unchanged.
+- Sessions started with `--no-session` are not ingested. The optional `powershell` tool is not covered.
+
 ---
 
 ## Claude Code skill: `engraph-refresh`
 
-A bundled skill that brings engraph's local indexes up to date after a work session. The source lives at [`skills/engraph-refresh/SKILL.md`](skills/engraph-refresh/SKILL.md); the installer offers (opt-in, like the SCIP installer) to copy it to `~/.claude/skills/engraph-refresh/`. Invoke it from Claude Code:
+A bundled skill that brings engraph's local indexes up to date after a work session. The source lives at [`skills/engraph-refresh/SKILL.md`](skills/engraph-refresh/SKILL.md); the installer offers (opt-in, like the SCIP installer) to copy it to `~/.claude/skills/engraph-refresh/`. If it installed the Pi extension, it also copies the skill to `~/.pi/agent/skills/engraph-refresh/`, unless Pi's `settings.json` already lists `~/.claude/skills` under `skills`. Invoke it from Claude Code (in Pi, `/skill:engraph-refresh`):
 
 | Invocation | What it does |
 |---|---|
