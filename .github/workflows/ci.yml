@@ -334,6 +334,7 @@ jobs:
         with:
           tag_name: ${{ needs.tag-and-release.outputs.version }}
           files: artifacts/*
+          body_path: docs/RELEASE_NOTES.md
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(needs.tag-and-release.outputs.version, '-') }}
