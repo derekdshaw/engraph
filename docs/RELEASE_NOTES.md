@@ -1,8 +1,12 @@
 # Release notes
 
-Changes since v0.3.0.
+v0.4.0, 2027-01-02. Changes since v0.3.0.
 
-Last update: 2026-12-31, main at `2c54606`
+## Upgrade
+
+- **The database changes one time.** The first run migrates the database from schema v8 to v22. After that, engraph 0.3.0 cannot open it, so replace every installed copy of the binary.
+- **Index each project again.** Run `engraph index` in the main worktree of each project, because the symbol ids change in this release.
+- **Builds from source need Rust 1.100.** Version 0.3.0 needed Rust 1.95.
 
 ## Features
 
@@ -38,6 +42,7 @@ Last update: 2026-12-31, main at `2c54606`
 - **Savings by source.** `engraph gain` shows the saved tokens for each source: commands, code graph, and memory. The itemized table includes all savings, so its total agrees with the summary.
 - **Project key backfill.** engraph stores each session under the main worktree of its repo, so recall and the brief in one worktree find the sessions of the others. `engraph backfill-project-keys` rewrites the rows that older versions stored under another path.
 - **engraph-refresh skill.** This Claude Code skill updates the embeddings after a session, and it indexes the code again when you ask. The install scripts can install it.
+- **Guidance for the embeddings feature.** The release archives contain `engraph-embeddings.md`, a variant of `engraph.md` that adds `engraph recall --hybrid`. When `~/.claude/engraph-embeddings.md` is installed, or your `CLAUDE.md` imports it, the install scripts refresh it. They keep the import and do not add `@engraph.md` next to it.
 - **Repeated log lines collapse.** For tests, builds, lints, installs, and logs, `engraph run` keeps the first of the lines that differ only in their timestamp and adds a count. It also collapses 3 or more identical lines in a sequence. File reads, diffs, searches, and listings do not change.
 - **Launcher commands get their filter.** Commands that start with `uv run`, `npx`, `python -m`, or `pnpm exec` get the filter of the command that they start. `pnpm test` and `yarn test` use the `npm test` filter.
 
@@ -45,12 +50,10 @@ Last update: 2026-12-31, main at `2c54606`
 
 - The install scripts replaced a malformed `~/.claude/settings.json` or Codex `hooks.json` with a file that had only the engraph hooks. They now report the error and stop before they change anything. `install.sh` also did this to a valid file with a byte order mark, which it now reads.
 - `install.ps1` did not run on Windows PowerShell 5.1, the version that Windows includes. It now runs there, and it writes JSON files without a byte order mark.
-- The release archives did not contain the `engraph-refresh` skill, so the install scripts could not offer it.
 - `engraph subgraph schema::run_migrations` found nothing, because a free function or a type has no parent in its qualified name. When no longer part of the path matches, `engraph subgraph` now tries the last segment. The grep redirect does not, so a search for `self.config` stays a text search.
 - The pre-bash hook joined the lines of a multi-line command into one command: `git status` and `git log -n 5` on two lines ran as `git status git log -n 5`.
 - The pre-bash hook dropped a comment from a command that it rewrote, so text after the comment ran: `git log -n 5 # head | less` piped into `less`.
 - The `cmd_rewrite` and `grep_redirect` events had no session, because the hooks read `CLAUDE_SESSION_ID`, which Claude Code does not set for hooks. They now read the session from the hook input.
-- The install scripts added the `@engraph.md` import to a `CLAUDE.md` that imports `@engraph-embeddings.md`, so both guidance files loaded. They now keep the embeddings import, and they refresh `~/.claude/engraph-embeddings.md` when it is installed or imported. Before, that file stayed at the version that you copied. The release archives now contain it.
 - The install commands in `AGENTS.md` built engraph without the `embeddings` feature, so an update removed `engraph recall --hybrid`.
 - Two hooks that ran at the same time could make the same project scope two times, and scoped recall then showed a result more than one time. Schema v22 merges the duplicates and permits one active scope for each project.
 - If the write of the index state failed, the project looked as if it was never indexed. The old state now stays.
@@ -60,8 +63,6 @@ Last update: 2026-12-31, main at `2c54606`
 - engraph panicked when `HOME` was not set. It now shows an error.
 - A SCIP load failed with `FOREIGN KEY constraint failed` when a document did not list one of its definitions in its symbols, for example a definition with no `SymbolInformation`, or a Go package that a later document lists.
 - A symbol that several files define, such as a Go package, got the location of the last document that the indexer wrote, so it could differ between machines. It now gets the first defining file by path and the first definition in that file.
-- `--go-tags` replaced the `GOFLAGS` that you saved with `go env -w`. It now reads `go env GOFLAGS`.
-- A `go.work` that listed a module by absolute path did not make it a workspace member when discovery started from a relative path, so `--recursive` indexed the module two times.
 - `docs/examples/scip-go-bazel-index.sh` and `scip-java-bazel-index.sh`, run by hand with a relative output path, wrote the index inside the repo. A relative repo path also broke the Java script. engraph passes absolute paths, so the Bazel symbol pass was not affected.
 - A Go module below a `go.work` that does not list it got no symbols: Go builds nothing in such a module, and scip-go exited 0 with an empty index. Its scip-go run now sets `GOWORK=off`, in the Go driver and in the Bazel Go pass.
 - A call from one Go module into another module of the same repo pointed at a placeholder, not at the definition, when scip-go could not tie the two modules together: a `go.work` member indexed alone, and each module of the Bazel Go pass. scip-go gave the reference the version `.`, and the definition had a different version. The loader now pins `.` to `0.0.0`, and the Go driver passes `--module-version 0.0.0` as the Bazel Go pass does. This changes every Go symbol id one time; the next index run of a Go repo replaces them.
